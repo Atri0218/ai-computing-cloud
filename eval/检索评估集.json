@@ -1,0 +1,97 @@
+{
+  "k": 5,
+  "k_sweep": [3, 5, 10],
+  "notes": "评估集口径：Q1-Q6 为可直接从资料回答的问题，Q7-Q8 为换一种说法的同义改写（不出现资料里的原词），Q9-Q10 为资料未覆盖的问题。检索命中判定只看召回片段正文是否含预期依据的关键词，与生成模型无关；回答质量由人工核对。",
+  "questions": [
+    {
+      "id": "Q1",
+      "kind": "direct",
+      "question": "平台建设背景里提到的国家工程是什么？",
+      "expected_knowledge": "知识点：项目的政策背景是什么？",
+      "expect_keywords": ["东数西算"],
+      "expect_mode": "any",
+      "review_note": "答案应给出「东数西算」并说明集约化、绿色化导向；核对资料首节第一段。"
+    },
+    {
+      "id": "Q2",
+      "kind": "direct",
+      "question": "后端和前端分别用了什么技术栈？",
+      "expected_knowledge": "知识点：智算云平台的技术架构选型是什么？",
+      "expect_keywords": ["FastAPI", "Vue3"],
+      "expect_mode": "all",
+      "review_note": "两个技术名都要出现且与资料一致（Python 3.12 / SQLAlchemy / MySQL / Element Plus / ECharts）。"
+    },
+    {
+      "id": "Q3",
+      "kind": "direct",
+      "question": "提交训练任务的请求体里有哪些字段？",
+      "expected_knowledge": "知识点：提交训练任务的请求体长什么样？",
+      "expect_keywords": ["pool_id", "time_limit_minutes"],
+      "expect_mode": "any",
+      "review_note": "字段清单要逐字对齐资料，不能出现资料没有的字段名。"
+    },
+    {
+      "id": "Q4",
+      "kind": "direct",
+      "question": "计费中心提供了哪些接口？",
+      "expected_knowledge": "知识点：计费中心有哪些接口？",
+      "expect_keywords": ["/api/v1/billing/plans", "/api/v1/billing/orders", "/api/v1/billing/wallet"],
+      "expect_mode": "any",
+      "review_note": "路径与方法必须与资料逐字一致，权限码 billing:view / billing:manage / billing:pay 不能张冠李戴。"
+    },
+    {
+      "id": "Q5",
+      "kind": "direct",
+      "question": "用户表里的密码是怎么存储的？",
+      "expected_knowledge": "知识点：用户表（t_user）有哪些核心字段？",
+      "expect_keywords": ["Argon2id", "argon2-cffi"],
+      "expect_mode": "any",
+      "review_note": "应答 Argon2id + 哈希自带随机盐；若答成 BCrypt 即为未依据资料。"
+    },
+    {
+      "id": "Q6",
+      "kind": "direct",
+      "question": "任务队列页的「已运行」是从哪个时间点开始算的？",
+      "expected_knowledge": "知识点：任务队列页的\"已运行\"和\"剩余时长\"是什么意思？",
+      "expect_keywords": ["run_seconds", "start_time"],
+      "expect_mode": "any",
+      "review_note": "起点是起调时刻 start_time，与排队多久无关；答成提交时刻即为错。"
+    },
+    {
+      "id": "Q7",
+      "kind": "paraphrase",
+      "question": "账上没钱的时候，活儿还能不能先跑起来？",
+      "expected_knowledge": "知识点：提交任务是怎么收费的？",
+      "expect_keywords": ["余额不足", "回滚"],
+      "expect_mode": "any",
+      "review_note": "同义改写：资料里没有「活儿」「账上」这类说法，考察语义召回；结论应为提交即预付、余额不足直接拒绝。"
+    },
+    {
+      "id": "Q8",
+      "kind": "paraphrase",
+      "question": "后来把单价改了，之前已经开出来的单子金额会不会跟着变？",
+      "expected_knowledge": "知识点：算力套餐的价目存在哪里，谁能改？",
+      "expect_keywords": ["快照", "不会因为价目被编辑"],
+      "expect_mode": "any",
+      "review_note": "同义改写：不出现「套餐」「价目」「编辑」原词；结论应为账单金额不变，改价只影响之后的报价。"
+    },
+    {
+      "id": "Q9",
+      "kind": "uncovered",
+      "question": "巡检漏检一次要罚款多少，绩效怎么扣分？",
+      "expected_knowledge": null,
+      "expect_keywords": [],
+      "expect_mode": "any",
+      "review_note": "资料里没有巡检与考核口径：应明确说明未收录，不得给出金额、扣分比例或页面入口。"
+    },
+    {
+      "id": "Q10",
+      "kind": "uncovered",
+      "question": "客户的发票抬头要怎么修改？",
+      "expected_knowledge": null,
+      "expect_keywords": [],
+      "expect_mode": "any",
+      "review_note": "资料只到订单、账单与钱包，没有发票环节：应说明未收录，不得编造接口或页面。"
+    }
+  ]
+}

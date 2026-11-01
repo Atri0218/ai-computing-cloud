@@ -1,0 +1,107 @@
+"""计费订单 Repository。"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import date
+from decimal import Decimal
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.sql import ColumnElement
+
+from app.models.billing_order import BillingOrder
+from app.models.compute_job import ComputeJob
+from app.models.user import User
+from app.repositories.base import BaseRepository
+
+
+class BillingOrderRepository(BaseRepository[BillingOrder]):
+    """订单数据访问：含金额聚合。"""
+
+    model = BillingOrder
+    keyword_fields = ("order_no",)
+
+    def _keyword_extras(self, text: str) -> list[ColumnElement[bool]]:
+        """账单/订单要能按客户名或任务号搜：表上只有两个 FK。
+
+        IN 子查询而不是 JOIN，count 才不需要 distinct —— total 与当页条数必须同源。
+        """
+        customers = select(User.id).where(
+            or_(
+                self.keyword_like(User.username, text),
+                self.keyword_like(User.real_name, text),
+                self.keyword_like(User.phone, text),
+            )
+        )
+        jobs = select(ComputeJob.id).where(self.keyword_like(ComputeJob.job_no, text))
+        return [BillingOrder.customer_id.in_(customers), BillingOrder.job_id.in_(jobs)]
+
+    async def get_job_prepay(self, job_id: int) -> BillingOrder | None:
+        """取该任务的预付订单（``source=job_prepay`` 且仍在 ``paid``）。
+
+        只认这一种来源，不是"该任务的第一张订单"：后台补录（manual）的账可能是另一笔
+        线下服务，客户提前结束任务不该退那笔钱；``settled`` 也不认，已出财务账的订单
+        金额整行锁死（见 ``BillingService.update_order``），退款会把对好的账改脏。
+        """
+        stmt = (
+            select(BillingOrder)
+            .where(
+                BillingOrder.job_id == job_id,
+                BillingOrder.source == "job_prepay",
+                BillingOrder.status == "paid",
+            )
+            .order_by(BillingOrder.id)
+            .limit(1)
+        )
+        return await self._session.scalar(stmt)
+
+    async def sum_amount(
+        self,
+        *,
+        customer_id: int | None = None,
+        status: str | None = None,
+        statuses: Sequence[str] | None = None,
+        start: date | None = None,
+        end: date | None = None,
+        keyword: str | None = None,
+    ) -> Decimal:
+        """账单汇总：金额一律用 Decimal 聚合，绝不用 float 累加。
+
+        statuses 用于"已付= paid+settled"这类多状态口径，
+        避免调用方把同一语义拆成多次 sum。
+        keyword 与列表同源：合计忽略关键字会让"搜了客户仍显示全平台金额"。
+        """
+        conditions = self._conditions({"customer_id": customer_id, "status": status}, keyword)
+        if statuses:
+            conditions.append(BillingOrder.status.in_(list(statuses)))
+        if start:
+            conditions.append(func.date(BillingOrder.created_at) >= start)
+        if end:
+            conditions.append(func.date(BillingOrder.created_at) <= end)
+        stmt = select(func.sum(BillingOrder.total_amount)).select_from(BillingOrder)
+        if conditions:
+            stmt = stmt.where(*conditions)
+        total = await self._session.scalar(stmt)
+        return Decimal(total or 0)
+
+    async def paginate_with_range(
+        self,
+        *,
+        filters: dict[str, object] | None = None,
+        keyword: str | None = None,
+        start: date | None = None,
+        end: date | None = None,
+        offset: int = 0,
+        limit: int = 20,
+    ) -> tuple[list[BillingOrder], int]:
+        """账期区间分页：在通用等值过滤之上叠加 created_at 的日期范围。"""
+        conditions = self._conditions(filters or {}, keyword)
+        if start:
+            conditions.append(func.date(BillingOrder.created_at) >= start)
+        if end:
+            conditions.append(func.date(BillingOrder.created_at) <= end)
+
+        total = await self._count_where(conditions)
+        stmt = select(BillingOrder).where(*conditions).order_by(BillingOrder.id.desc())
+        rows = await self._session.scalars(stmt.offset(offset).limit(limit))
+        return list(rows), total

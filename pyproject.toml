@@ -1,0 +1,82 @@
+[project]
+name = "ai-computing-cloud"          # 智算云·算力与数据中心运营管理平台（后端）
+version = "0.1.0"
+description = "智算云·算力与数据中心运营管理平台后端服务（FastAPI + SQLAlchemy 2.0 + MySQL）"
+readme = "README.md"
+# 严格锁定 3.12/3.13，不越界到 3.14：aiomysql / SQLAlchemy 生态对新版本 Python 的
+# wheel 覆盖有滞后，锁定区间可避免 CI 与生产环境出现 ABI 不一致。
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "aiomysql>=0.2.0",           # MySQL 异步驱动（SQLAlchemy 方言 mysql+aiomysql）
+    "alembic>=1.14.0",           # 数据库迁移，唯一允许生产改表的入口
+    "argon2-cffi>=23.1.0",       # 密码哈希（替代 passlib+bcrypt，规避 bcrypt 4.x 兼容坑）
+    "chromadb>=1.5.9",
+    "fastapi>=0.115.0",          # Web 框架（含 Pydantic v2 支持）
+    "httpx>=0.28.1",
+    "pydantic>=2.10.0",          # 数据校验与序列化
+    "pydantic-settings>=2.7.0",  # 配置中心（.env / 环境变量）
+    "pyjwt>=2.10.0",             # JWT 双 token 签发/校验
+    # scripts/create_db.py 与 drop_db.py 直接 import pymysql（同步、建库用），
+    # 它原本只是 aiomysql 的传递依赖；不显式声明的话，aiomysql 一改依赖树就断。
+    "pymysql>=1.1.0",
+    "pypdf>=6.21.1",
+    "python-multipart>=0.0.32",
+    "sqlalchemy[asyncio]>=2.0.36", # ORM 2.0 风格（Mapped/mapped_column）
+    # exception_handlers.py 直接捕获 starlette 的 HTTPException：
+    # FastAPI 的是其子类，只注册 FastAPI 版本会漏掉路由未匹配时 Starlette 自己抛的 404。
+    "starlette>=0.41.0",
+    "uvicorn[standard]>=0.32.0", # ASGI 服务器（standard 含 uvloop/httptools）
+]
+
+[dependency-groups]
+# 开发依赖：uv add --dev <pkg>
+dev = [
+    "httpx>=0.28.0",         # TestClient / ASGI 传输层测试
+    "pytest>=8.3.0",         # 单元测试
+    "pytest-asyncio>=0.25.0",# async 测试用例支持
+    "ruff>=0.8.0",           # lint + format 一体化
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+
+[tool.ruff]
+line-length = 100          # 与 PEP 8 团队约定保持一致
+target-version = "py312"
+src = ["app", "tests"]
+exclude = ["alembic/versions", ".venv", "frontend"]
+
+[tool.ruff.lint]
+# E/F: 基础规范  I: import 排序  N: 命名  UP: 语法升级  B: bugbear  ASYNC: 异步陷阱  SIM: 简化
+# 不启用 TCH：FastAPI/Pydantic 需要运行时可见的类型（response_model、Mapped 注解），
+# 强行把 import 移入 TYPE_CHECKING 会导致注解解析失败。
+select = ["E", "F", "I", "N", "UP", "B", "ASYNC", "SIM"]
+ignore = [
+    "B008",   # FastAPI 依赖注入必须在默认参数里调用 Depends()，不能视为副作用
+    "UP046",  # 沿用 Generic[T] 写法：PEP 695 语法在部分工具链/文档中支持度仍不足
+    "UP047",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# 迁移脚本由 autogenerate 生成，长中文注释不应手工折行
+"alembic/versions/*" = ["E501"]
+# 助手提示词是三引号字符串字面量：折行会往提示词里插换行，改的是发给模型的原文本身
+"app/services/kb_llm.py" = ["E501"]
+# 跨模块复用 pytest 夹具：夹具名必须以同名形参接收（形参名就是注入键），
+# 于是 import 进来的夹具必然和形参"重名"，这是 F811 的误报而不是真的重复定义。
+"tests/test_*.py" = ["F811"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "auto"

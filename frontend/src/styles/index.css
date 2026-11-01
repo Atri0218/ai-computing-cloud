@@ -1,0 +1,141 @@
+@import './tokens.css';
+
+/* 全局重置与基础排版 */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+  font-size: 14px;
+  color: var(--acc-text-primary);
+  background-color: var(--acc-bg-layout);
+}
+
+/* 卡片式布局公共类：统一圆角 8px */
+.acc-card {
+  padding: var(--acc-gap-base);
+  background-color: var(--acc-bg-card);
+  border-radius: var(--acc-radius-base);
+  box-shadow: var(--acc-shadow-card);
+}
+
+.acc-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--acc-gap-base);
+}
+
+/* 覆盖 Element Plus 主题色，与 design token 保持一致 */
+:root {
+  --el-color-primary: var(--acc-color-primary);
+  --el-border-radius-base: var(--acc-radius-base);
+}
+
+/**
+ * 弹层居中（设计文档 5.3 交互一致性）。
+ *
+ * el-dialog 的出厂定位是 `margin: 15vh auto 50px`——贴顶。表单稍长一点，
+ * 在 768px 高的笔记本窗口里底边就落到视口外，看起来像"弹出一半"。
+ * 这里把遮罩改成 flex 居中并清掉上边距；内容真的比视口高时，
+ * `safe center` 会退回顶对齐，保证还能滚到底（不支持该关键字的浏览器
+ * 忽略这行、沿用上一行的 center，效果与原来一致）。
+ *
+ * MessageBox 不在此列：它自己的 CSS 已经用 inline-block + 满高伪元素做了垂直居中。
+ */
+.el-overlay-dialog {
+  display: flex;
+  align-items: center;
+  align-items: safe center;
+  justify-content: center;
+}
+
+.el-overlay-dialog > .el-dialog {
+  margin: 0 auto;
+}
+
+/**
+ * 响应式适配（设计文档 5.3.2）。
+ * 大屏页（.acc-screen）以 1920×1080 为基准档位，视口更窄时逐级下调；
+ * 业务页只收窄间距并让表格可横向滚动，保证笔记本与缩窄窗口不破版。
+ */
+
+/* 大屏栅格：基准 4 列，逐级降到 2 列 / 1 列 */
+.acc-screen-grid,
+.acc-screen-grid--2 {
+  display: grid;
+  gap: var(--acc-gap-base);
+}
+
+.acc-screen-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.acc-screen-grid--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.acc-chart {
+  width: 100%;
+  height: var(--acc-screen-chart);
+}
+
+/* 1920 大屏：字号与图表整体上调，远距离看板要能读 */
+@media (min-width: 1920px) {
+  .acc-screen {
+    --acc-screen-kpi: 40px;
+    --acc-screen-title: 56px;
+    --acc-screen-chart: 480px;
+  }
+}
+
+/* 常见笔记本（1366/1440）：4 列 KPI 降到 2 列，图表收窄 */
+@media (max-width: 1500px) {
+  .acc-screen {
+    --acc-screen-kpi: 26px;
+    --acc-screen-title: 34px;
+    --acc-screen-chart: 320px;
+  }
+
+  .acc-screen-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* 更窄的窗口：单列铺排，图表高度收紧 */
+@media (max-width: 1024px) {
+  .acc-screen {
+    --acc-screen-kpi: 22px;
+    --acc-screen-title: 28px;
+    --acc-screen-chart: 260px;
+  }
+
+  .acc-screen-grid,
+  .acc-screen-grid--2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 业务页：窄视口下收窄页边距；卡片头部（标题 + 右侧操作区）允许换行，
+   否则 1024 左右窗口里筛选器会把标题挤成一列窄字 */
+@media (max-width: 1366px) {
+  :root {
+    --acc-gap-base: 12px;
+    --acc-gap-lg: 16px;
+  }
+}
+
+@media (max-width: 1200px) {
+  .page-card__header {
+    flex-wrap: wrap;
+    gap: var(--acc-gap-sm);
+  }
+}

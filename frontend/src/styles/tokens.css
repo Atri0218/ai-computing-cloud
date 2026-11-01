@@ -1,0 +1,48 @@
+/**
+ * 设计 token：主题色、语义色、圆角、阴影、间距统一在这里定义。
+ * 组件样式一律 var(--xx) 引用，禁止在 SFC 里写死颜色值，
+ * 便于换肤与后续对接多品牌。
+ */
+:root {
+  /* 主色 */
+  --acc-color-primary: #1677ff;
+  --acc-color-primary-light: #4096ff;
+  --acc-color-primary-dark: #0958d9;
+
+  /* 语义色 */
+  --acc-color-success: #52c41a;
+  --acc-color-warning: #faad14;
+  --acc-color-danger: #ff4d4f;
+  --acc-color-info: #8c8c8c;
+
+  /* 中性色 */
+  --acc-text-primary: #1f2329;
+  --acc-text-regular: #4e5969;
+  --acc-text-secondary: #86909c;
+  --acc-border-color: #e5e6eb;
+  --acc-bg-layout: #f5f7fa;
+  --acc-bg-card: #ffffff;
+
+  /* 圆角与阴影（卡片式布局统一 8px 圆角） */
+  --acc-radius-sm: 4px;
+  --acc-radius-base: 8px;
+  --acc-radius-lg: 12px;
+  --acc-shadow-card: 0 2px 8px rgb(0 0 0 / 6%);
+
+  /* 间距 */
+  --acc-gap-xs: 4px;
+  --acc-gap-sm: 8px;
+  --acc-gap-base: 16px;
+  --acc-gap-lg: 24px;
+
+  /* 布局尺寸 */
+  --acc-sidebar-width: 220px;
+  --acc-sidebar-width-collapsed: 64px;
+  --acc-header-height: 60px;
+
+  /* 大屏档位基准（设计文档 5.3.2：绿色能效与运营看板按 1920×1080 设计）。
+     这三档由 styles/index.css 的 .acc-screen 媒体查询按视口上下调整，页面只引用变量。 */
+  --acc-screen-kpi: 30px;
+  --acc-screen-title: 40px;
+  --acc-screen-chart: 360px;
+}

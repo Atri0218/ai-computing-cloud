@@ -1,0 +1,2 @@
+# 静态资源目录：图片、字体、图标 svg
+# 建议按 src/assets/images / src/assets/styles 细分，大文件走 CDN 不要入库
