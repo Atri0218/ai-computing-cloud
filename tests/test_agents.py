@@ -260,7 +260,7 @@ async def test_missing_required_argument_is_recorded_and_agent_asks() -> None:
 
     assert budget.tool_calls == 1
     assert result.status == "succeeded"
-    assert "系统当前不可用" in result.answer
+    assert "工具没有取得有效业务结果" in result.answer
     assert "请提供任务编号" in result.answer
     assert any(event.get("error_code") == "invalid_tool_arguments" for event in sink.events)
 

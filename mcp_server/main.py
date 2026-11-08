@@ -57,12 +57,21 @@ async def _backend_get(
             raise RuntimeError(f"业务后端不可用：{type(exc).__name__}") from exc
     if response.status_code >= 400:
         detail = response.text[:300]
+        business_code: object = None
         try:
             payload = response.json()
             detail = str(payload.get("message") or detail)
+            business_code = payload.get("code")
         except ValueError:
             pass
-        raise RuntimeError(f"业务工具失败 HTTP {response.status_code}：{detail}")
+        return {
+            "__tool_error__": True,
+            "error_code": (
+                "not_found" if response.status_code == 404 else f"http_{response.status_code}"
+            ),
+            "business_code": business_code,
+            "message": detail,
+        }
     payload = response.json()
     if not isinstance(payload, dict) or payload.get("code") != 0:
         raise RuntimeError("业务后端返回了非成功信封")
@@ -90,12 +99,21 @@ async def _backend_post(
             raise RuntimeError(f"业务后端不可用：{type(exc).__name__}") from exc
     if response.status_code >= 400:
         detail = response.text[:300]
+        business_code: object = None
         try:
             payload = response.json()
             detail = str(payload.get("message") or detail)
+            business_code = payload.get("code")
         except ValueError:
             pass
-        raise RuntimeError(f"业务工具失败 HTTP {response.status_code}：{detail}")
+        return {
+            "__tool_error__": True,
+            "error_code": (
+                "not_found" if response.status_code == 404 else f"http_{response.status_code}"
+            ),
+            "business_code": business_code,
+            "message": detail,
+        }
     payload = response.json()
     if not isinstance(payload, dict) or payload.get("code") != 0:
         raise RuntimeError("业务后端返回了非成功信封")

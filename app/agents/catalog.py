@@ -17,9 +17,10 @@ AGENTS: dict[str, AgentInfo] = {
         roles=["admin", "operator", "scheduler", "customer"],
         tools=sorted(TOOL_ALLOWLISTS["job"]),
         sample_questions=[
-            "我的 GPU 训练任务 JOB20261108000001 为什么一直排队？",
-            "查一下 JOB20261108000001 的资源池余量，如果排队不合理就取消任务",
-            "JOB20261108000001 一直排队，帮我评估是否需要调整调度优先级",
+            "我的 GPU 训练任务 JOB20261028134F4F 当前状态和资源池余量如何？",
+            "查询 JOB20261028134F4F 的资源池余量，如果符合规则就取消任务",
+            "把任务 JOB20261028134F4F 暂停排队，并保留在真实调度队列中",
+            "恢复我暂停排队的任务 JOB20261028134F4F",
         ],
     ),
     "alert": AgentInfo(

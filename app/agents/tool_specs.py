@@ -127,6 +127,8 @@ class ActionProposalArgs(AppBaseModel):
     action_type: Literal[
         "job_cancel",
         "job_priority",
+        "job_hold",
+        "job_resume",
         "alert_report_reject",
         "alert_report_triage",
         "alert_resolve",
@@ -256,7 +258,8 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         name="create_action_proposal",
         description=(
             "创建待人工确认的业务处置单，不会直接修改任务或告警。"
-            "模型必须先生成真实目标参数并说明依据；用户确认后系统才执行。"
+            "支持取消、优先级、暂停/恢复调度、告警闭环和运营单据；"
+            "模型必须先生成真实目标参数并说明依据，用户确认后系统才执行。"
         ),
         args_model=ActionProposalArgs,
         source="mcp",

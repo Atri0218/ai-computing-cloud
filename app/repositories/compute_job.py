@@ -110,7 +110,7 @@ class ComputeJobRepository(BaseRepository[ComputeJob]):
         """扫描用：排队中的任务 id，按优先级降序 + 提交顺序升序（高优先、先提交先起）。"""
         stmt = (
             select(ComputeJob.id)
-            .where(ComputeJob.status == "queued")
+            .where(ComputeJob.status == "queued", ComputeJob.queue_hold.is_(False))
             .order_by(ComputeJob.priority.desc(), ComputeJob.id)
             .limit(limit)
         )

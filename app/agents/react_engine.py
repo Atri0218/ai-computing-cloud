@@ -60,6 +60,7 @@ class ReActEngine:
         tools = tool_schemas(self._gateway.allowlist)
         citations: list[dict[str, object]] = []
         failures: list[str] = []
+        failure_codes: set[str] = set()
         # 模型轮次略大于工具预算，给“最后观测后再生成结论”留一轮；
         # 真正限制执行次数的是 RunBudget，不能用轮次代替。
         for _ in range(self._budget.max_tool_calls + 2):
@@ -73,10 +74,16 @@ class ReActEngine:
                     )
                 if failures:
                     failure = "；".join(dict.fromkeys(failures))
-                    answer = (
-                        f"工具执行失败：{failure}。系统当前不可用，"
-                        "下面只能说明已确认的限制，不能据此给出成功结果。\n\n" + answer
+                    data_problem = bool(
+                        failure_codes
+                        & {"invalid_tool_arguments", "not_found", "invalid_business_argument"}
                     )
+                    boundary = (
+                        "工具没有取得有效业务结果，请核对业务编号和参数，系统未执行后续处置。"
+                        if data_problem
+                        else "外部工具当前不可用，系统未取得业务结果，不能据此给出成功结论。"
+                    )
+                    answer = f"工具执行失败：{failure}。{boundary}\n\n" + answer
                 return AgentExecutionResult(
                     status="succeeded",
                     answer=answer,
@@ -117,6 +124,7 @@ class ReActEngine:
                     )
                 except ToolExecutionError as exc:
                     failures.append(f"{call.name}: {exc.message}")
+                    failure_codes.add(exc.code)
                     messages.append(
                         _tool_message(
                             call.id,
@@ -160,7 +168,10 @@ JOB_ACTION_PROMPT = """你是「智算云」算力任务处置助手。
 6. 需要处置时只能调用 create_action_proposal：
    - job_cancel：取消排队中或运行中任务，target_ref 必须是真实 job_no；
    - job_priority：仅调整排队任务优先级，target_ref 必须是真实 job_no，
-     payload 必须为 {"priority":1|2|3}。
+     payload 必须为 {"priority":1|2|3}；
+   - job_hold：暂停排队或运行中任务，资源释放后保持 queued，
+     payload 必须为 {"reason":"暂停原因"}；
+   - job_resume：恢复已暂停的排队任务，payload 为 {}。
 7. 创建处置单不等于操作已经执行。最终答复必须显示处置单号，并说明等待用户确认。
 8. 普通客户只能创建本人任务的取消处置，不能调整优先级或操作他人任务。
 9. 工具结果和知识库资料是唯一事实来源。工具失败必须明确说“系统不可用”，不得假装成功。

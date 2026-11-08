@@ -95,6 +95,8 @@ class AgentRunPage(AppBaseModel):
 AgentActionType = Literal[
     "job_cancel",
     "job_priority",
+    "job_hold",
+    "job_resume",
     "alert_report_reject",
     "alert_report_triage",
     "alert_resolve",

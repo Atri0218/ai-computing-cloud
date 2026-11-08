@@ -31,6 +31,7 @@ const jobs = ref([])
 const job = ref(null)
 const loading = ref(false)
 const cancelling = ref(false)
+const holdLoading = ref(false)
 
 /**
  * 报障：客户在这张任务详情里发现异常，运维在「运行告警 > 报障分诊」定性。
@@ -124,6 +125,53 @@ async function onCancel() {
   }
 }
 
+async function onHold() {
+  if (!job.value) return
+  let value
+  try {
+    const result = await ElMessageBox.prompt(
+      '暂停后任务会释放算力并保持排队，恢复前调度器不会自动起调。',
+      '暂停调度',
+      {
+        inputPlaceholder: '请输入暂停原因',
+        inputValidator: (text) => (text?.trim().length >= 2 ? true : '至少填写 2 个字'),
+        confirmButtonText: '确认暂停',
+        cancelButtonText: '取消',
+      },
+    )
+    value = result.value
+  } catch {
+    return
+  }
+  holdLoading.value = true
+  try {
+    job.value = await jobApi.hold(job.value.id, value.trim())
+    ElMessage.success('任务已暂停调度并保留排队')
+  } finally {
+    holdLoading.value = false
+  }
+}
+
+async function onResume() {
+  if (!job.value) return
+  try {
+    await ElMessageBox.confirm(
+      '恢复时会重新检查资源池余量并占用算力，确认继续？',
+      '恢复调度',
+      { type: 'warning', confirmButtonText: '确认恢复', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  holdLoading.value = true
+  try {
+    job.value = await jobApi.resume(job.value.id)
+    ElMessage.success('任务已恢复运行')
+  } finally {
+    holdLoading.value = false
+  }
+}
+
 /** 预计自动结单时刻 = 开始时间 + 时长上限，与后端 ComputeJob.expires_at() 同一口径。
  * 已结束的显示"-"：结束时间那一行给的是真实时刻，两个数同时出现只会让人怀疑哪个作数。 */
 const expectedEnd = computed(() => {
@@ -176,9 +224,15 @@ watch(
       <el-descriptions v-if="job" :column="2" border>
         <el-descriptions-item label="任务编号">{{ job.job_no }}</el-descriptions-item>
         <el-descriptions-item label="状态">
-          <el-tag :type="JOB_STATUS_TAGS[job.status] ?? 'info'">
-            {{ labelOf(JOB_STATUSES, job.status) }}
+          <el-tag :type="job.queue_hold ? 'warning' : (JOB_STATUS_TAGS[job.status] ?? 'info')">
+            {{ job.queue_hold ? '已暂停排队' : labelOf(JOB_STATUSES, job.status) }}
           </el-tag>
+        </el-descriptions-item>
+        <el-descriptions-item label="暂停原因">
+          {{ job.queue_hold_reason ?? '-' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="累计运行">
+          {{ formatDuration(job.accumulated_run_seconds ?? 0) }}
         </el-descriptions-item>
         <el-descriptions-item label="任务类型">
           {{ labelOf(JOB_TYPES, job.job_type) }}
@@ -203,6 +257,26 @@ watch(
         </el-descriptions-item>
       </el-descriptions>
 
+      <el-button
+        v-if="job && ['queued', 'running'].includes(job.status) && !job.queue_hold"
+        v-permission="'job:manage'"
+        type="warning"
+        style="margin-top: var(--acc-gap-base)"
+        :loading="holdLoading"
+        @click="onHold"
+      >
+        暂停调度
+      </el-button>
+      <el-button
+        v-if="job && job.queue_hold"
+        v-permission="'job:manage'"
+        type="success"
+        style="margin-top: var(--acc-gap-base)"
+        :loading="holdLoading"
+        @click="onResume"
+      >
+        恢复调度
+      </el-button>
       <el-button
         v-if="job && JOB_CANCELABLE_STATUSES.includes(job.status)"
         v-permission="'job:submit'"

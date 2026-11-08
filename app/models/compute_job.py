@@ -5,7 +5,16 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, SmallInteger, String
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    SmallInteger,
+    String,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
@@ -69,6 +78,36 @@ class ComputeJob(Base, TimestampMixin):
         nullable=False,
         default="queued",
         comment="状态: queued 排队/running 运行/succeeded 完成/failed 失败/canceled 取消",
+    )
+    queue_hold: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="0",
+        comment="是否暂停调度；true 时保持 queued 且调度器必须跳过",
+    )
+    queue_hold_reason: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, comment="暂停调度原因"
+    )
+    queued_by: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey(
+            "t_user.id",
+            name="fk_compute_job_queued_by_user",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+        comment="执行暂停排队的用户 ID",
+    )
+    queued_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, comment="最近一次暂停排队时间"
+    )
+    accumulated_run_seconds: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+        comment="暂停前累计已运行秒数",
     )
 
     # 队列视图要展示资源池名（app/services/compute_job.py 读 job.pool.pool_name），

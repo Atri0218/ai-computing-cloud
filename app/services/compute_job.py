@@ -18,6 +18,7 @@ from app.schemas.job import (
     CANCELABLE_STATUSES,
     FINAL_STATUSES,
     ComputeJobOut,
+    JobHoldIn,
     JobQueueItem,
     JobStatusUpdate,
     JobSubmitIn,
@@ -189,9 +190,14 @@ class ComputeJobService:
                     gpu_num=job.gpu_num,
                     cpu_num=job.cpu_num,
                     status=job.status,
+                    queue_hold=job.queue_hold,
+                    queue_hold_reason=job.queue_hold_reason,
+                    queued_by=job.queued_by,
+                    queued_at=job.queued_at,
+                    accumulated_run_seconds=job.accumulated_run_seconds,
                     time_limit_minutes=job.time_limit_minutes,
                     wait_seconds=int((now - job.created_at).total_seconds()),
-                    run_seconds=run_seconds,
+                    run_seconds=(job.accumulated_run_seconds if job.queue_hold else run_seconds),
                     remain_seconds=remain,
                 )
             )
@@ -249,7 +255,7 @@ class ComputeJobService:
         """
         try:
             job = await self._uow.jobs.lock_for_update(job_id)
-            if job is None or job.status != "queued":
+            if job is None or job.status != "queued" or job.queue_hold:
                 return False
             job.status = "running"
             job.start_time = now
@@ -269,8 +275,14 @@ class ComputeJobService:
         job = await self._uow.jobs.get_or_raise(job_id, "任务")
         if job.status in FINAL_STATUSES:
             raise ConflictError(f"任务已处于终态({job.status})，不能再次流转")
+        if payload.status == "queued" and job.status != "queued":
+            raise ConflictError("运行中任务不能直接改成排队，请使用“暂停调度”动作")
+        if job.queue_hold and payload.status == "running":
+            raise ConflictError("任务已暂停调度，请使用“恢复调度”动作")
 
-        if payload.status in FINAL_STATUSES:
+        if payload.status in FINAL_STATUSES and (
+            job.status == "running" or (job.status == "queued" and not job.queue_hold)
+        ):
             await self._release(job.gpu_num, job.cpu_num, job.pool_id)
 
         job.status = payload.status
@@ -278,6 +290,11 @@ class ComputeJobService:
             job.start_time = datetime.now()
         if payload.status in FINAL_STATUSES and job.end_time is None:
             job.end_time = datetime.now()
+        if payload.status in FINAL_STATUSES:
+            job.queue_hold = False
+            job.queue_hold_reason = None
+            job.queued_by = None
+            job.queued_at = None
         # 终态退差额：没跑完的那段预付金额退回余额。锁序仍是先池（_release 已加锁）后钱包，
         # 与 submit 保持一致；反着来会和并发提交凑成一对死锁。
         refund = Decimal("0")
@@ -286,6 +303,59 @@ class ComputeJobService:
         await self._uow.commit()
         if refund > 0:
             logger.info("任务 %s 提前结束(%s)，退差额 ¥%s 回余额", job.job_no, job.status, refund)
+        return ComputeJobOut.model_validate(job)
+
+    async def hold(self, job_id: int, payload: JobHoldIn, *, user_id: int) -> ComputeJobOut:
+        """暂停调度：释放当前占用，并让任务以 held queued 状态等待恢复。"""
+        current = await self._uow.jobs.get_or_raise(job_id, "任务")
+        if current.status not in {"queued", "running"}:
+            raise ConflictError(f"当前状态({current.status})不可暂停调度")
+        if current.queue_hold:
+            raise ConflictError("任务已经处于暂停调度状态")
+        pool = await self._uow.pools.lock_for_update(current.pool_id)
+        job = await self._uow.jobs.lock_for_update(job_id)
+        if job is None or job.status not in {"queued", "running"} or job.queue_hold:
+            raise ConflictError("任务状态已变化，请刷新后重试")
+        if job.status == "running" and job.start_time is not None:
+            job.accumulated_run_seconds += max(
+                0,
+                int((datetime.now() - job.start_time).total_seconds()),
+            )
+        self._apply_release(pool, job.gpu_num, job.cpu_num)
+        job.status = "queued"
+        job.queue_hold = True
+        job.queue_hold_reason = payload.reason
+        job.queued_by = user_id
+        job.queued_at = datetime.now()
+        job.start_time = None
+        job.end_time = None
+        await self._uow.commit()
+        return ComputeJobOut.model_validate(job)
+
+    async def resume(self, job_id: int) -> ComputeJobOut:
+        """恢复被暂停的任务：重新校验池余量并占用资源后进入 running。"""
+        current = await self._uow.jobs.get_or_raise(job_id, "任务")
+        if current.status != "queued" or not current.queue_hold:
+            raise ConflictError("只有暂停调度的排队任务可以恢复")
+        pool = await self._uow.pools.lock_for_update(current.pool_id)
+        job = await self._uow.jobs.lock_for_update(job_id)
+        if job is None or job.status != "queued" or not job.queue_hold:
+            raise ConflictError("任务状态已变化，请刷新后重试")
+        if pool.status != "active":
+            raise ConflictError("资源池不可用，无法恢复任务")
+        if pool.total_gpu - pool.used_gpu < job.gpu_num:
+            raise ConflictError("GPU 余量不足，任务继续暂停排队")
+        if pool.total_cpu - pool.used_cpu < job.cpu_num:
+            raise ConflictError("CPU 余量不足，任务继续暂停排队")
+        pool.used_gpu += job.gpu_num
+        pool.used_cpu += job.cpu_num
+        job.status = "running"
+        job.queue_hold = False
+        job.queue_hold_reason = None
+        job.queued_by = None
+        job.queued_at = None
+        job.start_time = datetime.now()
+        await self._uow.commit()
         return ComputeJobOut.model_validate(job)
 
     async def cancel(self, job_id: int) -> ComputeJobOut:

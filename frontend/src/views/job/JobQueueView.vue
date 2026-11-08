@@ -57,12 +57,22 @@ let timer = null
 const canManage = computed(() => has('job:manage'))
 
 function actionsOf(row) {
-  return has('job:manage') ? (TRANSITIONS[row.status] ?? []) : []
+  if (!has('job:manage')) return []
+  if (row.queue_hold) return [{ kind: 'resume', label: '恢复调度', type: 'success' }]
+  return [
+    ...(TRANSITIONS[row.status] ?? []),
+    ...(['queued', 'running'].includes(row.status)
+      ? [{ kind: 'hold', label: '暂停排队', type: 'warning' }]
+      : []),
+  ]
 }
 
 /** 队列时长口径：运行中看"已运行"（自 start_time），排队中看"已等待"（自提交）。
  *  两个数都来自后端，前端不再拿提交时间硬算——同一列里混两种起点最容易读错。 */
 function elapsedLabel(row) {
+  if (row.queue_hold) {
+    return `暂停排队 · 累计运行 ${formatDuration(row.accumulated_run_seconds ?? 0)}`
+  }
   if (row.run_seconds !== null && row.run_seconds !== undefined) {
     return formatDuration(row.run_seconds)
   }
@@ -124,6 +134,43 @@ async function onCancel(row) {
 }
 
 async function onTransition(row, action) {
+  if (action.kind === 'hold') {
+    let value
+    try {
+      const result = await ElMessageBox.prompt(
+        `任务 ${row.job_no} 将释放当前算力并保留在调度队列，恢复前不会自动起调。`,
+        '暂停排队',
+        {
+          inputPlaceholder: '请输入暂停原因',
+          inputValidator: (text) => (text?.trim().length >= 2 ? true : '至少填写 2 个字'),
+          confirmButtonText: '确认暂停',
+          cancelButtonText: '取消',
+        },
+      )
+      value = result.value
+    } catch {
+      return
+    }
+    await jobApi.hold(row.id, value.trim())
+    ElMessage.success('任务已暂停调度并保留在排队队列')
+    await load()
+    return
+  }
+  if (action.kind === 'resume') {
+    try {
+      await ElMessageBox.confirm(
+        `确认恢复任务 ${row.job_no}？系统会重新校验资源池余量后占用算力。`,
+        '恢复调度',
+        { type: 'warning', confirmButtonText: '确认恢复', cancelButtonText: '取消' },
+      )
+    } catch {
+      return
+    }
+    await jobApi.resume(row.id)
+    ElMessage.success('任务已恢复运行')
+    await load()
+    return
+  }
   try {
     await ElMessageBox.confirm(
       `确认把任务 ${row.job_no} 置为「${labelOf(JOB_STATUSES, action.to)}」？${action.hint}。`,
@@ -202,10 +249,13 @@ onBeforeUnmount(() => {
         <el-table-column prop="cpu_num" label="CPU" width="80" />
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
-            <el-tag :type="JOB_STATUS_TAGS[row.status] ?? 'info'">
-              {{ labelOf(JOB_STATUSES, row.status) }}
+            <el-tag :type="row.queue_hold ? 'warning' : (JOB_STATUS_TAGS[row.status] ?? 'info')">
+              {{ row.queue_hold ? '已暂停排队' : labelOf(JOB_STATUSES, row.status) }}
             </el-tag>
           </template>
+        </el-table-column>
+        <el-table-column prop="queue_hold_reason" label="暂停原因" min-width="150">
+          <template #default="{ row }">{{ row.queue_hold_reason ?? '-' }}</template>
         </el-table-column>
         <el-table-column label="已运行" min-width="170">
           <template #default="{ row }">{{ elapsedLabel(row) }}</template>
@@ -215,7 +265,7 @@ onBeforeUnmount(() => {
             {{ row.remain_seconds === null ? '待起调' : formatDuration(row.remain_seconds) }}
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="210" fixed="right">
+        <el-table-column label="操作" width="280" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="onDetail(row)">详情</el-button>
             <el-button

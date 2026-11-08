@@ -194,6 +194,68 @@ def test_manual_sweep_endpoint_returns_counts(client: TestClient, admin: dict[st
     assert set(report) == {"finished", "started"}
 
 
+def test_admin_can_hold_and_resume_running_job_as_real_queue(
+    client: TestClient, admin: dict[str, str]
+) -> None:
+    """暂停是显式业务动作：释放资源、保持 queued、调度器跳过，恢复后重新占用。"""
+    pool = payload_of(
+        client.post(
+            f"{_PREFIX}/pools",
+            json={
+                "pool_code": code("holdpool"),
+                "pool_name": "暂停调度测试池",
+                "pool_type": "gpu",
+                "total_gpu": 2,
+            },
+            headers=admin,
+        )
+    )
+    customer_id = payload_of(client.get(f"{_PREFIX}/users/customer-options", headers=admin))[0][
+        "id"
+    ]
+    job = payload_of(
+        client.post(
+            f"{_PREFIX}/jobs",
+            json={
+                "pool_id": pool["id"],
+                "job_type": "training",
+                "customer_id": customer_id,
+                "gpu_num": 2,
+                "time_limit_minutes": 30,
+            },
+            headers=admin,
+        )
+    )
+    assert job["status"] == "running"
+
+    held = payload_of(
+        client.post(
+            f"{_PREFIX}/jobs/{job['id']}/hold",
+            json={"reason": "等待客户确认新的训练参数"},
+            headers=admin,
+        )
+    )
+    assert held["status"] == "queued"
+    assert held["queue_hold"] is True
+    assert held["queue_hold_reason"] == "等待客户确认新的训练参数"
+    assert payload_of(client.get(f"{_PREFIX}/pools/{pool['id']}", headers=admin))["used_gpu"] == 0
+
+    client.post(f"{_PREFIX}/jobs/scheduler/run", headers=admin)
+    after_sweep = payload_of(client.get(f"{_PREFIX}/jobs/{job['id']}", headers=admin))
+    assert after_sweep["status"] == "queued"
+    assert after_sweep["queue_hold"] is True
+
+    queued = payload_of(client.get(f"{_PREFIX}/jobs/queue", headers=admin))
+    row = next(item for item in queued if item["id"] == job["id"])
+    assert row["queue_hold"] is True
+    assert row["queue_hold_reason"] == "等待客户确认新的训练参数"
+
+    resumed = payload_of(client.post(f"{_PREFIX}/jobs/{job['id']}/resume", headers=admin))
+    assert resumed["status"] == "running"
+    assert resumed["queue_hold"] is False
+    assert payload_of(client.get(f"{_PREFIX}/pools/{pool['id']}", headers=admin))["used_gpu"] == 2
+
+
 # --------------------- 服务口径：到期结单与排队起调 ---------------------
 
 

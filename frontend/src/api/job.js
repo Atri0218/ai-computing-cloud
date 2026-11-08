@@ -34,4 +34,10 @@ export const jobApi = {
   cancel(id) {
     return http.post(`/jobs/${id}/cancel`)
   },
+  hold(id, reason) {
+    return http.post(`/jobs/${id}/hold`, { reason })
+  },
+  resume(id) {
+    return http.post(`/jobs/${id}/resume`)
+  },
 }

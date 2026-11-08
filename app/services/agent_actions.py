@@ -18,6 +18,7 @@ from app.models.user import User
 from app.schemas.agent import AgentActionOut, AgentActionProposalIn
 from app.schemas.alert import AlertHandleIn
 from app.schemas.alert_report import AlertReportRejectIn, AlertReportTriageIn
+from app.schemas.job import JobHoldIn
 from app.services.alert import AlertService
 from app.services.alert_report import AlertReportService
 from app.services.compute_job import ComputeJobService
@@ -27,6 +28,8 @@ CONFIRMATION_MINUTES = 10
 ACTION_AGENT: dict[str, str] = {
     "job_cancel": "job",
     "job_priority": "job",
+    "job_hold": "job",
+    "job_resume": "job",
     "alert_report_reject": "alert",
     "alert_report_triage": "alert",
     "alert_resolve": "alert",
@@ -38,6 +41,8 @@ ACTION_AGENT: dict[str, str] = {
 ACTION_SKILL: dict[str, str] = {
     "job_cancel": "task_disposition",
     "job_priority": "task_disposition",
+    "job_hold": "task_disposition",
+    "job_resume": "task_disposition",
     "alert_report_reject": "alert_closure",
     "alert_report_triage": "alert_closure",
     "alert_resolve": "alert_closure",
@@ -49,6 +54,8 @@ ACTION_SKILL: dict[str, str] = {
 ACTION_ROLES: dict[str, frozenset[str]] = {
     "job_cancel": frozenset({"admin", "operator", "scheduler", "customer"}),
     "job_priority": frozenset({"admin", "operator", "scheduler"}),
+    "job_hold": frozenset({"admin", "operator", "scheduler"}),
+    "job_resume": frozenset({"admin", "operator", "scheduler"}),
     "alert_report_reject": frozenset({"admin", "operator"}),
     "alert_report_triage": frozenset({"admin", "operator"}),
     "alert_resolve": frozenset({"admin", "operator"}),
@@ -58,7 +65,7 @@ ACTION_ROLES: dict[str, frozenset[str]] = {
 }
 
 SCOPE_ACTIONS: dict[str, frozenset[str]] = {
-    "job": frozenset({"job_cancel", "job_priority"}),
+    "job": frozenset({"job_cancel", "job_priority", "job_hold", "job_resume"}),
     "alert": frozenset({"alert_report_reject", "alert_report_triage", "alert_resolve"}),
     "capacity_action": frozenset({"capacity_request"}),
     "reconciliation": frozenset({"reconciliation_ticket"}),
@@ -206,7 +213,13 @@ class AgentActionService:
         user: User,
     ) -> tuple[str, int | None]:
         action_type = payload.action_type
-        if action_type in {"job_cancel", "job_priority", "reconciliation_ticket"}:
+        if action_type in {
+            "job_cancel",
+            "job_priority",
+            "job_hold",
+            "job_resume",
+            "reconciliation_ticket",
+        }:
             job = await self._uow.jobs.get_by_job_no(payload.target_ref)
             if job is None:
                 raise NotFoundError("任务")
@@ -218,6 +231,16 @@ class AgentActionService:
                 priority = payload.payload.get("priority")
                 if not isinstance(priority, int) or priority not in {1, 2, 3}:
                     raise BusinessValidationError("调整优先级必须在 payload.priority 提供 1/2/3")
+            if action_type == "job_hold":
+                if job.queue_hold:
+                    raise ConflictError("任务已暂停调度")
+                if job.status not in {"queued", "running"}:
+                    raise ConflictError("只有排队中或运行中任务可以暂停调度")
+                reason = payload.payload.get("reason")
+                if not isinstance(reason, str) or len(reason.strip()) < 2:
+                    raise BusinessValidationError("暂停调度必须在 payload.reason 说明原因")
+            if action_type == "job_resume" and (job.status != "queued" or not job.queue_hold):
+                raise ConflictError("只有暂停调度的排队任务可以恢复")
             return "job", job.id
 
         if action_type in {"alert_report_reject", "alert_report_triage"}:
@@ -293,6 +316,30 @@ class AgentActionService:
                 "business_status": "调度优先级已更新",
                 "job_no": job.job_no,
                 "priority": job.priority,
+            }
+
+        if action.action_type == "job_hold":
+            result = await ComputeJobService(self._uow).hold(
+                int(action.target_id),
+                JobHoldIn(reason=str(action.payload["reason"])),
+                user_id=user.id,
+            )
+            return {
+                "document_no": action.action_no,
+                "business_status": "任务已暂停调度并保留排队",
+                "job_no": result.job_no,
+                "status": result.status,
+                "queue_hold": result.queue_hold,
+            }
+
+        if action.action_type == "job_resume":
+            result = await ComputeJobService(self._uow).resume(int(action.target_id))
+            return {
+                "document_no": action.action_no,
+                "business_status": "任务已恢复调度",
+                "job_no": result.job_no,
+                "status": result.status,
+                "queue_hold": result.queue_hold,
             }
 
         if action.action_type == "alert_report_reject":
@@ -376,17 +423,26 @@ class AgentActionService:
         }
 
     async def _verify(self, action: AgentAction) -> dict[str, Any]:
-        if action.action_type in {"job_cancel", "job_priority"}:
+        if action.action_type in {"job_cancel", "job_priority", "job_hold", "job_resume"}:
             job = await self._uow.jobs.get_or_raise(int(action.target_id), "任务")
             return {
                 "source": "t_compute_job",
                 "job_no": job.job_no,
                 "status": job.status,
                 "priority": job.priority,
+                "queue_hold": job.queue_hold,
                 "verified": (
                     job.status == "canceled"
                     if action.action_type == "job_cancel"
-                    else job.priority == action.payload.get("priority")
+                    else (
+                        job.status == "queued" and job.queue_hold
+                        if action.action_type == "job_hold"
+                        else (
+                            job.status == "running" and not job.queue_hold
+                            if action.action_type == "job_resume"
+                            else job.priority == action.payload.get("priority")
+                        )
+                    )
                 ),
             }
         if action.action_type in {"alert_report_reject", "alert_report_triage"}:

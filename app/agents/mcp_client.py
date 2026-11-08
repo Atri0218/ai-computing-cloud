@@ -73,7 +73,13 @@ class McpToolClient:
             )
             raise ToolExecutionError("tool_failed", detail or f"MCP 工具 {name} 执行失败")
         if result.structured_content is not None:
-            return result.structured_content
+            data = result.structured_content
+            if isinstance(data, dict) and data.get("__tool_error__"):
+                raise ToolExecutionError(
+                    str(data.get("error_code") or "tool_failed"),
+                    str(data.get("message") or f"MCP 工具 {name} 执行失败"),
+                )
+            return data
         text = "".join(
             getattr(item, "text", "") for item in result.content if hasattr(item, "text")
         )

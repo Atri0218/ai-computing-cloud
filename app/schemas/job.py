@@ -87,6 +87,14 @@ class JobStatusUpdate(AppBaseModel):
     status: JobStatus = Field(description=f"目标状态：{'/'.join(JOB_STATUSES)}")
 
 
+class JobHoldIn(AppBaseModel):
+    reason: str = Field(
+        min_length=2,
+        max_length=255,
+        description="暂停调度原因；恢复前该任务不会被调度器自动起调",
+    )
+
+
 class ComputeJobOut(ORMModel):
     id: int
     job_no: str
@@ -100,6 +108,11 @@ class ComputeJobOut(ORMModel):
     start_time: datetime | None
     end_time: datetime | None
     status: str
+    queue_hold: bool = False
+    queue_hold_reason: str | None = None
+    queued_by: int | None = None
+    queued_at: datetime | None = None
+    accumulated_run_seconds: int = 0
     created_at: datetime
 
 
@@ -143,6 +156,11 @@ class JobQueueItem(ORMModel):
     gpu_num: int
     cpu_num: int
     status: str
+    queue_hold: bool = False
+    queue_hold_reason: str | None = None
+    queued_by: int | None = None
+    queued_at: datetime | None = None
+    accumulated_run_seconds: int = 0
     time_limit_minutes: int = Field(default=0, description="运行时长上限（分钟）")
     wait_seconds: int = Field(default=0, description="自提交起已等待秒数，排队中才有意义")
     run_seconds: int | None = Field(

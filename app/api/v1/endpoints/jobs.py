@@ -17,6 +17,7 @@ from app.core.response import UnifiedApiRoute
 from app.schemas.common import Page
 from app.schemas.job import (
     ComputeJobOut,
+    JobHoldIn,
     JobQueueItem,
     JobStatus,
     JobStatusUpdate,
@@ -121,6 +122,31 @@ async def update_status(
     job_id: int, payload: JobStatusUpdate, service: JobServiceDep
 ) -> ComputeJobOut:
     return await service.update_status(job_id, payload)
+
+
+@router.post(
+    "/{job_id}/hold",
+    response_model=ComputeJobOut,
+    summary="暂停调度并保留排队",
+    dependencies=[manage_only],
+)
+async def hold_job(
+    job_id: int,
+    payload: JobHoldIn,
+    service: JobServiceDep,
+    user: CurrentUser,
+) -> ComputeJobOut:
+    return await service.hold(job_id, payload, user_id=user.id)
+
+
+@router.post(
+    "/{job_id}/resume",
+    response_model=ComputeJobOut,
+    summary="恢复暂停的排队任务",
+    dependencies=[manage_only],
+)
+async def resume_job(job_id: int, service: JobServiceDep) -> ComputeJobOut:
+    return await service.resume(job_id)
 
 
 @router.post("/{job_id}/cancel", response_model=ComputeJobOut, summary="取消任务")
