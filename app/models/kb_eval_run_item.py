@@ -57,6 +57,11 @@ class KbEvalRunItem(Base, TimestampMixin):
         JSON, nullable=False, comment="命中判定关键词快照"
     )
     expect_mode: Mapped[str] = mapped_column(String(8), nullable=False, comment="关键词口径快照")
+    # 分项判定快照。名次指标要从这份证据回读，所以题面里的分项列表也得是当时的：
+    # 事后给一道题补分项，会把它在历史运行里的命中判定一起改掉
+    expect_parts: Mapped[list[list[str]] | None] = mapped_column(
+        JSON, comment="分项判定关键词快照；单部分题为空"
+    )
     review_note: Mapped[str | None] = mapped_column(String(512), comment="复核要点快照")
     hit: Mapped[bool] = mapped_column(
         Boolean, nullable=False, comment="前 K 个召回片段是否含预期依据（只看片段原文）"

@@ -188,7 +188,7 @@ def _make_run(
                 )
             )
         if status == "succeeded":
-            run.summary = metrics(rows, [3, 5])
+            run.summary = metrics(rows, k=5, sweep=[3, 5])
             run.report = render_report(_STATS, rows, k=5, sweep=[3, 5], generate=generate)
         await uow.commit()
 
@@ -542,7 +542,10 @@ def test_seed_script_loads_the_shipped_question_set() -> None:
     assert len(cases) >= 10
     assert [case.case_no for case in cases][:3] == ["Q1", "Q2", "Q3"]
     assert all(case.question and case.case_no for case in cases)
-    assert sum(1 for case in cases if case.kind == "uncovered") == 2
+    assert sum(1 for case in cases if case.kind == "uncovered") == 5
+    assert sum(1 for case in cases if case.expect_parts) == 4, (
+        "分项判定题是难题集的一部分，JSON 里丢了它们，跨小节题就又会全部记 0 分"
+    )
 
 
 def test_default_question_set_and_case_table_agree_on_fields() -> None:
@@ -555,6 +558,7 @@ def test_default_question_set_and_case_table_agree_on_fields() -> None:
         "expected_knowledge",
         "expect_keywords",
         "expect_mode",
+        "expect_parts",
         "review_note",
     }
     assert fields - {"case_no"} <= set(KbEvalCaseIn.model_fields)

@@ -21,12 +21,18 @@ from app.schemas.kb import KbEvalCaseIn, KbEvalRunOut, KbEvalStartIn
 from app.services.kb_eval import (
     DEFAULT_SET_PATH,
     evaluate,
+    first_rank,
+    full_rank,
     load_question_set,
     matches,
     metrics,
-    recall_at,
+    mrr_at,
+    part_score_at,
+    precision_at,
+    recall_at_k,
     refusal_shown,
     render_report,
+    snippet,
 )
 from app.services.kb_eval_ledger import _row_dict, case_payload  # noqa: SLF001 有意测内部映射
 from app.tasks import kb_eval_runner
@@ -42,14 +48,82 @@ def test_matches_respects_all_and_any_modes() -> None:
     assert not matches(text, [], "any"), "没给关键词就不能算命中，否则空列表恒真"
 
 
-def test_recall_at_only_looks_at_the_first_k_hits() -> None:
-    class _Hit:
-        def __init__(self, text: str) -> None:
-            self.text = text
+def _cells(*flags: bool) -> list[dict[str, Any]]:
+    """伪造逐题证据：只需要 ``expected`` 这一格，其余字段与判定无关。"""
+    return [{"expected": flag, "snippet": f"片段 {i}"} for i, flag in enumerate(flags, start=1)]
 
-    hits = [_Hit("无关"), _Hit("含东数西算"), _Hit("无关")]
-    assert recall_at(hits, 2, ["东数西算"], "any")
-    assert not recall_at(hits, 1, ["东数西算"], "any"), "依据排在 K 之外就不该记命中"
+
+def _evidence_row(*flags: bool, parts: list[list[str]] | None = None) -> dict[str, Any]:
+    return {"retrieved": _cells(*flags), "expect_parts": parts}
+
+
+def test_recall_at_k_only_looks_at_the_first_k_cells() -> None:
+    """名次判据读的是落库的证据格，不是内存里的命中对象——回填评价后重算走的是同一条路。"""
+    row = _evidence_row(False, True, False)
+    assert recall_at_k(row, 2)
+    assert not recall_at_k(row, 1), "依据排在 K 之外就不该记命中"
+    assert not recall_at_k(_evidence_row(), 5), "空召回永远不命中"
+
+
+def test_first_rank_and_full_rank_use_one_based_positions() -> None:
+    row = _evidence_row(True, False, True)
+    assert first_rank(row) == 1, "位次从 1 起，报表里那句「第 1 名」要给不看代码的人读"
+    assert full_rank(row) == 1, "单分项题的凑齐位次就是首个命中位次"
+    assert first_rank(_evidence_row(False, False)) is None
+
+
+def test_full_rank_requires_every_part_to_appear() -> None:
+    """跨小节题要凑齐全部分项才算满足，只召回其中一个小节的证据不能记整题命中。"""
+    parts = [["device_code"], ["pool_code"]]
+    row = _evidence_row(True, False, False, parts=parts)
+    row["retrieved"][0]["parts"] = [True, False]
+    assert full_rank(row) is None, "第二个分项从未出现，不能因为第一格命中就给名次"
+    assert part_score_at(row, 3) == 0.5, "凑不齐也要给出渐变分，否则这类题永远贴在 0 上"
+    assert not recall_at_k(row, 3)
+
+    row["retrieved"][2]["parts"] = [False, True]
+    assert full_rank(row) == 3 and recall_at_k(row, 3)
+    assert part_score_at(row, 3) == 1.0
+
+
+def test_cell_parts_falls_back_to_the_whole_question_judgement() -> None:
+    """改动之前的历史运行没有 ``parts`` 数组，必须退回整题判定而不是当成零分项。
+
+    合成 ``[[*keywords]]`` 会把 ``expect_mode=all`` 的语义悄悄放宽——all 的意义是
+    "这几个词在同一片段里"，拆成每词一个分项后历史命中率会凭空涨。
+    """
+    legacy = {"retrieved": [{"expected": True}], "expect_parts": None}
+    assert full_rank(legacy) == 1 and recall_at_k(legacy, 1)
+    empty_parts = {"retrieved": [{"expected": True, "parts": []}], "expect_parts": [["a"]]}
+    assert full_rank(empty_parts) == 1, "parts 是空数组时同样要退回 expected"
+
+
+def test_mrr_and_precision_move_when_only_the_ranking_changes() -> None:
+    """二元命中饱和之后，这两个连续量仍能看出"依据往前挪了"——噪声带靠它们量。"""
+    rows = [{"kind": "direct", "retrieved": _cells(False, False, True)}]
+    assert mrr_at(rows, 2) == 0.0, "K 之内没命中记 0 分，不是记 None"
+    assert mrr_at(rows, 3) == pytest.approx(1 / 3)
+    assert precision_at(rows, 5) == pytest.approx(1 / 3)
+    moved = [{"kind": "direct", "retrieved": _cells(True, False, False)}]
+    assert mrr_at(moved, 3) == 1.0, "第 3 名挪到第 1 名，命中数一个字没变，MRR 从 0 变 1"
+
+
+def test_rank_metrics_return_none_instead_of_dividing_by_zero() -> None:
+    """空题集与"全是未覆盖题"都得给 None。
+
+    报 0 会被读成"检索一塌糊涂"，而那两种情况是本轮根本没有可判的题。
+    """
+    for rows in ([], [{"kind": "uncovered", "retrieved": _cells(True, True)}]):
+        assert mrr_at(rows, 5) is None
+        assert precision_at(rows, 5) is None
+        assert part_score_at({"retrieved": []}, 5) == 0.0, "单题没有分项时才真的算 0"
+
+
+def test_precision_denominator_is_the_actual_recall_size() -> None:
+    """冷门题在 K=10 下可能只召回 3 块，硬除以 10 会把"库里东西少"记成"排序差"。"""
+    rows = [{"kind": "direct", "retrieved": _cells(True, False, False)}]
+    assert precision_at(rows, 10) == pytest.approx(1 / 3)
+    assert precision_at([{"kind": "direct", "retrieved": []}], 5) == 0.0
 
 
 def test_refusal_regex_catches_wordings_that_a_fixed_list_would_miss() -> None:
@@ -114,7 +188,7 @@ def _rows() -> list[dict[str, Any]]:
 
 def test_metrics_counts_hit_rate_only_over_answerable_questions() -> None:
     """未覆盖题不进命中率分母，否则"资料里本来就没有"会被算成检索失败。"""
-    summary = metrics(_rows(), [3, 5])
+    summary = metrics(_rows(), k=5, sweep=[3, 5])
     assert summary["answerable_total"] == 2
     assert summary["hits"] == 1
     assert summary["uncovered_total"] == 2
@@ -130,7 +204,7 @@ def test_review_counts_follow_the_verdict() -> None:
     rows = _rows()
     rows[0]["review_ok"] = True
     rows[1]["review_ok"] = False
-    summary = metrics(rows, [3, 5])
+    summary = metrics(rows, k=5, sweep=[3, 5])
     assert (summary["review_done"], summary["review_ok"]) == (2, 1)
 
 
@@ -141,7 +215,7 @@ def test_review_denominator_excludes_rows_without_an_answer() -> None:
     "这一轮只测了召回，没有回答可以评"——等于让人去填一组永远填不上的空格。
     """
     rows = [{**row, "answer": None} for row in _rows()]
-    summary = metrics(rows, [3, 5])
+    summary = metrics(rows, k=5, sweep=[3, 5])
     assert summary["answerable_total"] == 2, "命中率分母照旧算可回答题"
     assert (summary["review_total"], summary["review_done"]) == (0, 0)
 
@@ -230,17 +304,73 @@ def test_render_report_names_the_case_table_as_the_source() -> None:
     assert "本记录用的是当时的快照" in report
 
 
+def _evidence_cell(index: int, *, expected: bool, parts: list[bool], text: str) -> dict[str, Any]:
+    return {
+        "chunk_id": index,
+        "document_name": "智算云平台知识库.md",
+        "section_title": f"小节 {index}",
+        "similarity": 0.5568,
+        "text": text,
+        "snippet": snippet(text),
+        "expected": expected,
+        "parts": parts,
+    }
+
+
+def test_report_shows_ranks_part_evidence_and_a_miss_diagnosis() -> None:
+    """报表要能回答"是没召回到，还是召回到得太靠后"——这两句指向的下一步完全不同。"""
+    long_text = "设备表靠 device_code 认一台设备，资源池靠 pool_code 认一个池。" * 4
+    rows = [
+        {
+            "id": "Q22",
+            "kind": "direct",
+            "question": "设备表和资源池表各自靠哪个唯一编码列？",
+            "expected_knowledge": "知识点：设备表",
+            "expect_keywords": ["device_code", "pool_code"],
+            "expect_mode": "any",
+            "expect_parts": [["device_code"], ["pool_code"]],
+            "review_note": "两个编码列都要对上",
+            "hit": False,
+            "recall_by_k": {"3": False, "10": False},
+            "retrieved": [
+                _evidence_cell(1, expected=False, parts=[False, False], text="无关片段一"),
+                _evidence_cell(2, expected=True, parts=[True, False], text=long_text),
+                _evidence_cell(3, expected=False, parts=[False, False], text="无关片段三"),
+                _evidence_cell(4, expected=False, parts=[False, False], text="无关片段四"),
+            ],
+            "answer": None,
+            "draft_leaks": [],
+            "elapsed_ms": 90,
+        }
+    ]
+    report = render_report(_STATS, rows, k=3, sweep=[3, 10], generate=False)
+    assert "证据按前 10 条留存并带片段全文" in report
+    assert "- 排名：首个命中在第 2 名　分项始终没凑齐　前 3 条覆盖 1/2 个分项" in report
+    assert "  - 分项 1（第 2 名命中）：`device_code`" in report
+    assert "  - 分项 2（本轮召回里没出现）：`pool_code`" in report
+    assert long_text.replace("\n", " ") in report, "命中的那条要给全文，摘要没法核对依据"
+    assert "↑ 第 4 名在 K=3 之外，本轮没进上下文" in report
+    assert (
+        "第 2 分项在召回里从未出现，已经出现的分项最远在第 2 名：缺的先查语料，靠后的查排序"
+        in report
+    )
+    assert "| MRR |" in report and "| 精度 |" in report, "K 扫描表里得有三个连续量并排看"
+
+
 # ------------------------------------------------------------------ 问题集契约
 def test_default_question_set_is_loadable_and_well_formed() -> None:
     """评估页依赖这个文件的结构：字段名漂一漂，跑批就会在第二题炸。"""
     data = load_question_set(DEFAULT_SET_PATH)
     questions = data["questions"]
-    assert len(questions) >= 10
+    assert len(questions) >= 30, "难题集把那 8/8 的饱和基线压下来了，题数不能退回去"
     for item in questions:
         assert item["id"] and item["question"]
         assert item["kind"] in {"direct", "paraphrase", "uncovered"}
         if item["kind"] != "uncovered":
             assert item.get("expect_keywords"), "可回答题必须给出预期依据关键词"
+        for part in item.get("expect_parts") or []:
+            assert len(part) >= 1 and all(part), "分项至少要一个词，空分项会让该项永远判未命中"
+    assert {item["id"] for item in questions} >= {"Q1", "Q10", "Q22", "Q30"}
 
 
 def test_load_question_set_reports_the_path_when_broken(tmp_path: Path) -> None:
@@ -299,6 +429,31 @@ def test_answerable_case_must_carry_keywords_but_uncovered_need_not() -> None:
             _case_in(kind=kind, expect_keywords=[])
 
 
+def test_parts_need_at_least_two_and_never_an_empty_part() -> None:
+    """分项表退化成一个分项看着无害，但它让整题和分项两处都能说"命中"，报表分不清按哪个算。"""
+    case = _case_in(
+        case_no="Q91", expect_keywords=[], expect_parts=[["queued"], ["idle"], ["unpaid"]]
+    )
+    assert case.expect_parts == [["queued"], ["idle"], ["unpaid"]]
+    with pytest.raises(ValidationError, match="至少两部分"):
+        _case_in(case_no="Q91", expect_parts=[["queued"]])
+    with pytest.raises(ValidationError, match="空分项"):
+        _case_in(case_no="Q91", expect_parts=[["queued"], ["   "]])
+    with pytest.raises(ValidationError, match="64"):
+        _case_in(case_no="Q91", expect_parts=[["queued"], ["x" * 65]])
+    deduped = _case_in(case_no="Q91", expect_parts=[[" queued ", "queued"], ["idle"]])
+    assert deduped.expect_parts == [["queued"], ["idle"]], "项内同样去空白去重"
+
+
+def test_parts_fill_the_keywords_and_uncovered_cases_reject_them() -> None:
+    """出题人只写分项时，命中判定关键词取分项并集——抄漏一个词，precision 就凭空少一块。"""
+    case = _case_in(case_no="Q92", expect_keywords=[], expect_parts=[["a", "b"], ["c"]])
+    assert case.expect_keywords == ["a", "b", "c"]
+    with pytest.raises(ValidationError, match="未覆盖题"):
+        _case_in(case_no="Q93", kind="uncovered", expect_keywords=[], expect_parts=[["a"], ["b"]])
+    assert _case_in(case_no="Q94", kind="uncovered", expect_keywords=[]).expect_parts is None
+
+
 def test_case_payload_uses_id_as_the_case_number_key() -> None:
     """题号在 evaluate()、报表和结果表里都从 ``id`` 这一个键取，映射只此一处。"""
     payload = case_payload(
@@ -309,13 +464,27 @@ def test_case_payload_uses_id_as_the_case_number_key() -> None:
             expected_knowledge="知识点：X",
             expect_keywords=["排队"],
             expect_mode="all",
+            expect_parts=[["queued"], ["idle"]],
             review_note="核对要点",
         )
     )
     assert payload["id"] == "Q7"
     assert payload["kind"] == "paraphrase"
     assert payload["expect_keywords"] == ["排队"]
+    assert payload["expect_parts"] == [["queued"], ["idle"]]
     assert payload["review_note"] == "核对要点"
+    assert (
+        case_payload(
+            KbEvalCase(
+                case_no="Q8",
+                kind="direct",
+                question="题干",
+                expect_keywords=["排队"],
+                expect_parts=[],
+            )
+        )["expect_parts"]
+        is None
+    ), "单部分题要交回 None，evaluate() 靠这个键区分要不要走分项判定"
 
 
 def test_run_item_maps_to_a_report_row() -> None:
@@ -356,6 +525,139 @@ def test_run_item_maps_to_a_report_row() -> None:
     )
     assert out.rows == [] and out.summary is None
     assert out.status == "running" and out.current == "Q3"
+
+
+def test_run_item_maps_the_ranking_back_onto_the_row() -> None:
+    """名次不另存列，一律从 retrieved 的证据格回读：存一份数字再留一份能推出它的证据迟早会不一致。
+
+    回填评价会用改过的关键词重算，数字必须跟着证据走。
+    """
+    item = KbEvalRunItem(
+        run_id=1,
+        case_no="Q22",
+        kind="direct",
+        question="设备表和资源池表各自靠哪个唯一编码列？",
+        expect_keywords=["device_code", "pool_code"],
+        expect_mode="any",
+        expect_parts=[["device_code"], ["pool_code"]],
+        hit=False,
+        recall_by_k={"3": False, "5": False, "10": True},
+        retrieved=[
+            {"chunk_id": 1, "expected": True, "parts": [True, False], "text": "device_code …"},
+            {"chunk_id": 2, "expected": True, "parts": [False, True], "text": "pool_code …"},
+        ],
+        answer=None,
+        draft_leaks=[],
+        elapsed_ms=100,
+    )
+    row = _row_dict(item, k=5)
+    assert row["expect_parts"] == [["device_code"], ["pool_code"]]
+    assert row["first_rank"] == 1 and row["full_rank"] == 2
+    assert row["part_score"] == 1.0
+    assert row["recall_by_k"] == {"3": False, "5": False, "10": True}, (
+        "K 扫描表读的是当轮存下的判定：老运行只留了前 K 条证据，重算会把它们的 K=10 成绩改差"
+    )
+
+
+class _Hit:
+    def __init__(self, index: int, text: str) -> None:
+        self.chunk_id = index
+        self.document_id = 1
+        self.page_no = 1
+        self.section_title = f"小节 {index}"
+        self.similarity = 0.9 - index / 100
+        self.text = text
+
+
+async def test_evidence_covers_the_widest_k_and_keeps_the_full_text() -> None:
+    """证据存到 max(K, 扫描 K) 条并带片段全文——第 6 名挪到第 2 名这种变化必须在库里查得到。
+
+    只存前 K 条截断摘要的话，K=3 那一轮跑完就再也答不出"当时依据排在第几名"，
+    题集饱和之后（K=3/5/10 命中数一模一样）后面每一步优化就没有判据了。
+    """
+    long_text = "设备表靠 device_code 认一台设备。" * 12
+
+    class _FiveHitsService:
+        async def stats(self) -> Any:
+            class _S:
+                def model_dump(self) -> dict[str, Any]:
+                    return {}
+
+            return _S()
+
+        async def retrieve(self, query: str, top_k: int, document_id: Any) -> tuple[list, dict]:
+            assert top_k == 10, "取回条数要按最宽的 K，不然名次证据断在第 5 名"
+            return (
+                [_Hit(i, f"第 {i} 名。" + (long_text if i == 8 else "")) for i in range(1, 11)],
+                {1: "文档一"},
+            )
+
+    _, rows = await evaluate(
+        _FiveHitsService(),  # type: ignore[arg-type]
+        [
+            {
+                "id": "Q1",
+                "kind": "direct",
+                "question": "设备表靠哪个列认设备？",
+                "expect_keywords": ["device_code"],
+                "expect_mode": "any",
+                "expect_parts": [["device_code"], ["pool_code"]],
+            }
+        ],
+        k=5,
+        sweep=[3, 10],
+        generate=False,
+    )
+    row = rows[0]
+    assert len(row["retrieved"]) == 10
+    assert row["retrieved"][7]["text"].startswith("第 8 名。"), "全文要留着，报表才核得了一致性"
+    assert row["first_rank"] == 8 and row["full_rank"] is None
+    assert row["recall_by_k"] == {"3": False, "10": False}, (
+        "分项凑不齐就不算整题命中，哪怕第二个分项的关键词从没出现过"
+    )
+    assert row["hit"] is False
+
+
+def test_metrics_exposes_the_rank_family_at_every_swept_k() -> None:
+    """K 扫描表里除了命中数还要有 MRR 与精度：二元命中饱和时，那两列还得会动。"""
+    rows = [
+        {
+            "kind": "direct",
+            "hit": True,
+            "recall_by_k": {"3": True, "10": True},
+            "draft_leaks": [],
+            "answer": None,
+            "retrieved": _cells(False, True, False, False, True),
+        },
+    ]
+    summary = metrics(rows, k=3, sweep=[3, 10])
+    assert summary["mrr_by_k"] == {"3": pytest.approx(1 / 2), "10": pytest.approx(1 / 2)}
+    assert summary["precision_by_k"]["3"] == pytest.approx(1 / 3)
+    assert summary["precision_by_k"]["10"] == pytest.approx(2 / 5), (
+        "分母取 min(最宽 K, 实际召回数)：库里只给了 5 条时不能硬除以 10"
+    )
+    assert summary["mrr"] == pytest.approx(1 / 2) and summary["precision"] == pytest.approx(1 / 3)
+
+
+def test_metrics_returns_none_for_the_rank_family_when_nothing_is_answerable() -> None:
+    """一轮里全是未覆盖题时，MRR/精度/分项覆盖必须是 None。
+
+    填 0 会被读成"检索一塌糊涂"，而事实是本轮根本没有可判的题；报表对应位置显示「—」。
+    """
+    rows = [
+        {
+            "kind": "uncovered",
+            "hit": False,
+            "recall_by_k": {"3": False},
+            "draft_leaks": [],
+            "answer": "资料中没有收录该内容",
+            "retrieved": _cells(True, True, True),
+        }
+    ]
+    summary = metrics(rows, k=3, sweep=[3])
+    for key in ("mrr", "precision", "part_score"):
+        assert summary[key] is None, key
+    assert summary["mrr_by_k"] == {"3": None}
 
 
 # ------------------------------------------------------------------ 进程内那把锁

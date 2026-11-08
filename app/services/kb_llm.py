@@ -3,12 +3,14 @@
 约定走阿里云百炼的 OpenAI 兼容端点 ``{base}/chat/completions``，模型 qwen-plus。
 与 Embedding 同一个思路：只依赖 OpenAI 协议，将来换成任意兼容服务改配置即可。
 
-两个刻意坚持的约束：
+三个刻意坚持的约束：
 1. 检索为空时怎么办，由调用方显式决定：/kb/ask 直接回一句"没有检索到相关内容"、
    不调模型；/chat 也会调模型，但提示词只允许它声明"知识库未收录"，
    不允许改用历史或常识补答——两条路都不给模型自由发挥的空间；
 2. 不重试、不换模型兜底 —— 一次问答按 token 计费，静默重试等于静默扣费，
-   失败必须原样抛给调用方。
+   失败必须原样抛给调用方。流式同理：半途中断就抛，由调用方决定这一轮要不要留；
+3. ``chat`` 与 ``chat_stream`` 走同一套请求校验和同一个端点，区别只在正文
+   是一次性返回还是逐段产出 —— 改写问句要的是整句，答案要的是逐字可见。
 
 上下文长度不设截断开关：分块阶段已把每块硬约束在 chunk_max_size 以内，
 top_k 又有上限，最坏情况的字数是可控的，再加一层截断只会掩盖分块口径的问题。
@@ -16,7 +18,8 @@ top_k 又有上限，最坏情况的字数是可控的，再加一层截断只�
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import json
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 
 import httpx
@@ -192,6 +195,10 @@ def normalize_rewritten_query(raw: str, fallback: str) -> str:
     return fallback
 
 
+# OpenAI 协议里流式响应的结束帧；百炼兼容端点用的同样是这一个标记。
+STREAM_DONE_MARK = "[DONE]"
+
+
 class LlmClient:
     """百炼 OpenAI 兼容 chat 接口的异步封装。"""
 
@@ -228,6 +235,53 @@ class LlmClient:
 
     async def chat(self, messages: list[dict[str, str]]) -> str:
         """发送一组 messages（system + 历史 + 当前问题），返回助手正文。"""
+        self._check_request(messages)
+        payload = self._payload(messages)
+        async with self._client() as client:
+            try:
+                response = await client.post(self.chat_url, json=payload)
+            except httpx.HTTPError as exc:
+                raise self._unreachable(exc) from exc
+        if response.status_code != 200:
+            raise ServiceUnavailableError(
+                self._translate_status(response.status_code, response.text)
+            )
+        return self._extract_content(response.json())
+
+    async def chat_stream(self, messages: list[dict[str, str]]) -> AsyncIterator[str]:
+        """流式生成：模型每吐出一段就 yield 一段，正文逐字到达。
+
+        与 ``chat`` 的差别只在返回方式，约束完全一致。有两处要刻意守住：
+
+        * 非 200 必须在产出任何正文之前抛出：这时调用方还没往浏览器写过东西，
+          能把它收敛成真正的 HTTP 错误；一旦吐过字，状态码就已经发出去了；
+        * 分片 JSON 解析不了要抛错、不能跳过。跳过的代价是"答案看着完整、其实缺一段"，
+          而缺的那一段会连同错误结论一起落进历史，下一轮还被当成资料引用。
+        """
+        self._check_request(messages)
+        payload = self._payload(messages, stream=True)
+        emitted = False
+        async with self._client() as client:
+            try:
+                async with client.stream("POST", self.chat_url, json=payload) as response:
+                    if response.status_code != 200:
+                        await response.aread()
+                        raise ServiceUnavailableError(
+                            self._translate_status(response.status_code, response.text)
+                        )
+                    async for line in response.aiter_lines():
+                        piece = self._parse_stream_line(line)
+                        if piece is None:
+                            break
+                        if piece:
+                            emitted = True
+                            yield piece
+            except httpx.HTTPError as exc:
+                raise self._unreachable(exc) from exc
+        if not emitted:
+            raise ServiceUnavailableError("生成服务返回空答案，请稍后重试或缩小检索范围")
+
+    def _check_request(self, messages: list[dict[str, str]]) -> None:
         if not self.api_key:
             raise ServiceUnavailableError(
                 "未配置 DASHSCOPE_API_KEY，无法生成答案。请在 .env 中填入百炼平台申请的密钥"
@@ -235,25 +289,45 @@ class LlmClient:
         if not messages or messages[0].get("role") != "system":
             # 少一句 system 就会丢掉"只依据资料作答、必须带编号"这两条硬约束
             raise ServiceUnavailableError("生成请求缺少 system 提示词，拒绝发送")
-        payload = {
+
+    def _payload(self, messages: list[dict[str, str]], *, stream: bool = False) -> dict:
+        payload: dict = {
             "model": self.model,
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
             "messages": list(messages),
         }
-        async with self._client() as client:
-            try:
-                response = await client.post(self.chat_url, json=payload)
-            except httpx.HTTPError as exc:
-                raise ServiceUnavailableError(
-                    f"无法连接生成服务（{self.base_url}）：{exc}。"
-                    "请确认网络可达且 DASHSCOPE_BASE_URL 配置正确"
-                ) from exc
-        if response.status_code != 200:
+        if stream:
+            payload["stream"] = True
+        return payload
+
+    def _unreachable(self, exc: httpx.HTTPError) -> ServiceUnavailableError:
+        return ServiceUnavailableError(
+            f"无法连接生成服务（{self.base_url}）：{exc}。"
+            "请确认网络可达且 DASHSCOPE_BASE_URL 配置正确"
+        )
+
+    @staticmethod
+    def _parse_stream_line(line: str) -> str | None:
+        """一条 SSE 行 → 正文增量；``None`` 表示 ``[DONE]``（流结束）。
+
+        空串表示这一行没有正文：帧分隔空行、":"开头的心跳注释、只带 usage 的收尾帧。
+        """
+        if not line or line.startswith(":") or not line.startswith("data:"):
+            return ""
+        data = line[len("data:") :].strip()
+        if data == STREAM_DONE_MARK:
+            return None
+        try:
+            chunk = json.loads(data)
+        except json.JSONDecodeError as exc:
             raise ServiceUnavailableError(
-                self._translate_status(response.status_code, response.text)
-            )
-        return self._extract_content(response.json())
+                f"生成服务的流式分片无法解析，本轮答案已中止且不落库：{data[:120]}"
+            ) from exc
+        choices = chunk.get("choices") or []
+        if not choices:
+            return ""
+        return ((choices[0].get("delta") or {}).get("content")) or ""
 
     async def rewrite_query(self, question: str, history: Sequence[tuple[str, str]]) -> str:
         """检索前的查询改写：把"那包月呢？"补全成可独立检索的问句。

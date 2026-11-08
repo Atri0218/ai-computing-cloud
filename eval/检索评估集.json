@@ -1,7 +1,7 @@
 {
   "k": 5,
   "k_sweep": [3, 5, 10],
-  "notes": "评估集口径：Q1-Q6 为可直接从资料回答的问题，Q7-Q8 为换一种说法的同义改写（不出现资料里的原词），Q9-Q10 为资料未覆盖的问题。检索命中判定只看召回片段正文是否含预期依据的关键词，与生成模型无关；回答质量由人工核对。",
+  "notes": "评估集口径：Q1-Q10 是初始题集（Q1-Q6 可直接从资料回答，Q7-Q8 换一种说法的同义改写，Q9-Q10 资料未覆盖）。Q11-Q30 是难题集，分四类：Q11-Q21 的答案里含必须逐字对上的标识符（接口路径、业务码、权限码、配置项名、CSS 变量、异常类名），语义对了但标识符写错不算命中；Q22-Q25 是跨小节分项题，用 expect_parts 声明每题要覆盖的几个分项，分项内任一关键词出现即算该项命中，全部齐了才算完整回答；Q26-Q27 题干不出现资料原词，考察同义词能否召回；Q28-Q30 是未覆盖题，资料里确实没有运行日志页面、邮件短信告警与网页链接抓取，只验证会不会明说没收录。检索命中判定只看召回片段正文是否含预期关键词，与生成模型无关；回答质量由人工核对。名次类指标（首个命中位次、MRR@K、前 K 精度、分项覆盖率）一律从每轮落库的前 max(K, 扫描 K) 条片段全文回读，所以「第 6 名挪到第 2 名」在结果表里查得到证据，不受当轮 K 截断影响。",
   "questions": [
     {
       "id": "Q1",
@@ -92,6 +92,190 @@
       "expect_keywords": [],
       "expect_mode": "any",
       "review_note": "资料只到订单、账单与钱包，没有发票环节：应说明未收录，不得编造接口或页面。"
+    },
+    {
+      "id": "Q11",
+      "kind": "direct",
+      "question": "把两次跑批摆在一起看差异，用的是哪个接口？只在其中一次出现的题号会怎么显示？",
+      "expected_knowledge": "知识点：两次评估结果怎么对比？",
+      "expect_keywords": ["/api/v1/kb/eval/compare"],
+      "expect_mode": "any",
+      "review_note": "接口路径必须逐字对上，答成 /kb/eval/runs 或 /kb/eval/diff 都算编造。"
+    },
+    {
+      "id": "Q12",
+      "kind": "direct",
+      "question": "同一份文件第二次导入时后端回的是哪个业务码？它拿什么判断两份内容一模一样？",
+      "expected_knowledge": "知识点：知识库怎么防止同一份资料入库两遍？",
+      "expect_keywords": ["10009", "source_hash"],
+      "expect_mode": "any",
+      "review_note": "业务码是 10009；判重取的是源文件字节的 sha256，不是清洗后的正文。"
+    },
+    {
+      "id": "Q13",
+      "kind": "direct",
+      "question": "嵌入服务没起来的时候点重新入库，会得到哪个业务码？这篇文档会被改成失败吗？",
+      "expected_knowledge": "知识点：重新入库（重试）是做什么的，谁可以用？",
+      "expect_keywords": ["10503"],
+      "expect_mode": "any",
+      "review_note": "结论是重灌前先探服务、不可达直接 10503，不会把原本 ready 的文档摘成 failed。"
+    },
+    {
+      "id": "Q14",
+      "kind": "direct",
+      "question": "客户想新建一个资源池，接口上挡住他的是哪个权限码？",
+      "expected_knowledge": "知识点：客户提交任务时能自己选资源池吗？",
+      "expect_keywords": ["pool:manage"],
+      "expect_mode": "any",
+      "review_note": "读侧是 pool:view（四个角色都有），写侧才是 pool:manage（只有 admin 与 operator），两个码不能答反。"
+    },
+    {
+      "id": "Q15",
+      "kind": "direct",
+      "question": "提交任务时有两个入参只是收进来回显、并不会真的存进任务表，是哪两个？",
+      "expected_knowledge": "知识点：算力任务表（t_compute_job）的结构是怎样的？",
+      "expect_keywords": ["framework", "estimated_hours"],
+      "expect_mode": "all",
+      "review_note": "两个字段名都要出现且都说成不落库；pool_id、gpu_num 这些是真落库的，答进来算错。"
+    },
+    {
+      "id": "Q16",
+      "kind": "direct",
+      "question": "碳排放核算用的电网排放因子默认是多少，写在哪一串配置名里？",
+      "expected_knowledge": "知识点：PUE 和碳排放是怎么算出来的？",
+      "expect_keywords": ["0.5568", "carbon_emission_factor_kg_per_kwh"],
+      "expect_mode": "any",
+      "review_note": "数值 0.5568 kgCO2/kWh 与配置项名都要逐字对，位数写错即为未依据资料。"
+    },
+    {
+      "id": "Q17",
+      "kind": "direct",
+      "question": "一个客户最多能同时挂多少个任务，这个上限是哪个配置项？",
+      "expected_knowledge": "知识点：提交任务时算力是什么时候被占用的，取消会怎样？",
+      "expect_keywords": ["max_running_jobs_per_customer"],
+      "expect_mode": "any",
+      "review_note": "配置项名之外还应给出 50 这个数，且说清是 queued 加 running 合计。"
+    },
+    {
+      "id": "Q18",
+      "kind": "paraphrase",
+      "question": "前端想让某个业务错误码不要再顶出红色提示条，在请求配置里点名它的字段叫什么？",
+      "expected_knowledge": "知识点：前端如何处理鉴权和接口错误？",
+      "expect_keywords": ["silentCodes"],
+      "expect_mode": "any",
+      "review_note": "资料里没有「红色提示条」「Toast」这类说法，靠语义召回；驼峰字段名要逐字对。"
+    },
+    {
+      "id": "Q19",
+      "kind": "direct",
+      "question": "大屏的字号和图表高度靠哪几个 CSS 变量给基准值？",
+      "expected_knowledge": "知识点：大屏模式怎么进入，1920×1080 是怎么适配的？",
+      "expect_keywords": ["--acc-screen-kpi"],
+      "expect_mode": "any",
+      "review_note": "变量名以两个连字符开头，逐字对；答成 rem 换算或整体 transform 缩放即为与资料相反。"
+    },
+    {
+      "id": "Q20",
+      "kind": "direct",
+      "question": "报障工单的出参为什么不给 updated_at 这一列？",
+      "expected_knowledge": "知识点：报障工单表（t_alert_report）是怎么设计的？",
+      "expect_keywords": ["MissingGreenlet"],
+      "expect_mode": "any",
+      "review_note": "原因是异步会话提交后再读会触发 MissingGreenlet，且分诊时刻已由 alert.alert_time 给出。"
+    },
+    {
+      "id": "Q21",
+      "kind": "paraphrase",
+      "question": "配额分配之后，某个客户在某个池占了多少卡，这个问题平台答复得出来吗？",
+      "expected_knowledge": "知识点：资源池与配额有哪些接口？",
+      "expect_keywords": ["答不出来", "没有配额表"],
+      "expect_mode": "any",
+      "review_note": "同义改写，资料里的原词是「答不出来」「没有配额表」；结论是分配不落任何表，used_* 是配额与在跑任务的合计。"
+    },
+    {
+      "id": "Q22",
+      "kind": "direct",
+      "question": "设备表和资源池表各自靠哪个唯一编码列来认一台设备、一个池？",
+      "expected_knowledge": "知识点：设备表（t_device）有哪些字段，状态怎么取值？＋资源池表（t_resource_pool）有哪些字段，为什么没有配额表？",
+      "expect_parts": [["device_code"], ["pool_code"]],
+      "expect_keywords": ["device_code", "pool_code"],
+      "expect_mode": "any",
+      "review_note": "跨小节两问：两个编码列都要召回到，只召回到一张表的字段算半分。"
+    },
+    {
+      "id": "Q23",
+      "kind": "direct",
+      "question": "订单表和钱包流水表分别用哪个字段的哪几个取值，说明这笔账是怎么来的？",
+      "expected_knowledge": "知识点：订单表（t_billing_order）有哪些字段，状态怎么取值？＋钱包相关的表是怎么设计的？",
+      "expect_parts": [["manual", "job_prepay"], ["recharge", "refund"]],
+      "expect_keywords": ["manual", "job_prepay", "recharge", "refund"],
+      "expect_mode": "any",
+      "review_note": "订单侧是 source（manual/job_prepay），流水侧是 kind（recharge/pay/refund）；两组取值各算一个分项。"
+    },
+    {
+      "id": "Q24",
+      "kind": "direct",
+      "question": "任务、设备、订单三张表的状态列，各自都有哪些取值？",
+      "expected_knowledge": "知识点：算力任务表（t_compute_job）的结构是怎样的？＋设备表（t_device）有哪些字段，状态怎么取值？＋订单表（t_billing_order）有哪些字段，状态怎么取值？",
+      "expect_parts": [["queued"], ["idle"], ["unpaid"]],
+      "expect_keywords": ["queued", "idle", "unpaid"],
+      "expect_mode": "any",
+      "review_note": "三个分项分属三张表的小节，天生召不齐；凑齐几个分项就是这道题的分项覆盖率。"
+    },
+    {
+      "id": "Q25",
+      "kind": "direct",
+      "question": "实时状态页卡片上那个未闭环告警数是怎么算出来的，这一页多久刷新一次？",
+      "expected_knowledge": "知识点：设备纳管有哪些接口？＋实时状态页的数据从哪来，多久刷新一次？",
+      "expect_parts": [["open_alert_count"], ["15 秒"]],
+      "expect_keywords": ["open_alert_count", "15 秒"],
+      "expect_mode": "any",
+      "review_note": "服务端跨告警表按 device_id 与 open 状态数出来，页面每 15 秒轮询；运营看板的同类字段叫 alert_open_count，答混了算张冠李戴。"
+    },
+    {
+      "id": "Q26",
+      "kind": "paraphrase",
+      "question": "助手要是编了一个资料里没有的菜单路径，发给用户的那句话会被换成什么？",
+      "expected_knowledge": "知识点：问答怎么防止编造页面路径和接口路径？",
+      "expect_keywords": ["该页面路径知识库未收录"],
+      "expect_mode": "any",
+      "review_note": "替换标记要逐字对；闸门只拦页面路径、接口路径、收录规模三类，答成整段拒绝即为未依据资料。"
+    },
+    {
+      "id": "Q27",
+      "kind": "paraphrase",
+      "question": "为什么第二轮追问比第一句话明显慢？",
+      "expected_knowledge": "知识点：多轮追问是怎么被改写成独立问题的？",
+      "expect_keywords": ["最近 6 条"],
+      "expect_mode": "any",
+      "review_note": "题干与资料用词零重叠（资料说「把最近 6 条消息与当前问题交给模型改写」）；结论要多一次模型调用，首轮没有历史会跳过。"
+    },
+    {
+      "id": "Q28",
+      "kind": "uncovered",
+      "question": "训练任务跑到一半的输出日志在哪个页面能翻？",
+      "expected_knowledge": null,
+      "expect_keywords": [],
+      "expect_mode": "any",
+      "review_note": "假召回题：资料里唯一的「日志」是出处闸门写进 warning 日志，跟任务运行日志无关。应说明未收录，不得给出页面路径。"
+    },
+    {
+      "id": "Q29",
+      "kind": "uncovered",
+      "question": "告警触发后能不能发邮件或者短信通知值班的人？",
+      "expected_knowledge": null,
+      "expect_keywords": [],
+      "expect_mode": "any",
+      "review_note": "假召回题：检索必然命中告警篇，但资料里没有任何通知渠道，也没有自动告警链路。应说明未收录。"
+    },
+    {
+      "id": "Q30",
+      "kind": "uncovered",
+      "question": "知识库能不能直接抓一个网页链接进来？",
+      "expected_knowledge": null,
+      "expect_keywords": [],
+      "expect_mode": "any",
+      "review_note": "假召回题：入库篇只写了两个入口和四种后缀，没有链接抓取。应说明未收录，不得编出接口名。"
     }
   ]
 }

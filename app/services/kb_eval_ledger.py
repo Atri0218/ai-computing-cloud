@@ -46,7 +46,15 @@ from app.schemas.kb import (
     KbEvalRunOut,
 )
 from app.services.kb import KbService
-from app.services.kb_eval import DEFAULT_REPORT_PATH, evaluate, metrics, render_report
+from app.services.kb_eval import (
+    DEFAULT_REPORT_PATH,
+    evaluate,
+    first_rank,
+    full_rank,
+    metrics,
+    part_score_at,
+    render_report,
+)
 
 logger = get_logger("kb_eval_ledger")
 
@@ -66,6 +74,7 @@ def case_payload(case: KbEvalCase) -> dict[str, Any]:
         "expected_knowledge": case.expected_knowledge,
         "expect_keywords": list(case.expect_keywords),
         "expect_mode": case.expect_mode,
+        "expect_parts": [list(part) for part in (case.expect_parts or [])] or None,
         "review_note": case.review_note,
     }
 
@@ -107,7 +116,13 @@ class KbEvalLedgerService:
                 "指代这道题，改号会让它的成绩归属到另一道题上。"
                 "确实要换号，请新建一条并删除旧的。"
             )
-        for field, value in payload.model_dump(exclude={"case_no"}).items():
+        values = payload.model_dump(exclude={"case_no"})
+        if values.get("expect_parts") is None and case.expect_parts:
+            # 用例管理页的表单表达不了分项判定，它交上来的 expect_parts 恒为空。
+            # 照单全收会把种子写进库的分项悄悄抹掉，之后这道题的分项覆盖率永远算出 0，
+            # 而页面上看不出任何异常。页面要清分项只能删题重建；补上表单后这段特判就该删。
+            values.pop("expect_parts")
+        for field, value in values.items():
             setattr(case, field, value)
         case = await self._uow.kb_eval_cases.add(case)
         await self._uow.commit()
@@ -210,7 +225,7 @@ class KbEvalLedgerService:
                 generate=run.generate,
                 on_row=on_row,
             )
-            summary = metrics(rows, run.k_sweep)
+            summary = metrics(rows, k=run.k, sweep=run.k_sweep)
             report = render_report(
                 stats,
                 rows,
@@ -255,6 +270,7 @@ class KbEvalLedgerService:
             expected_knowledge=row.get("expected_knowledge"),
             expect_keywords=list(row.get("expect_keywords") or []),
             expect_mode=row.get("expect_mode") or "any",
+            expect_parts=[list(part) for part in (row.get("expect_parts") or [])] or None,
             review_note=row.get("review_note"),
             hit=bool(row["hit"]),
             recall_by_k=row["recall_by_k"],
@@ -298,14 +314,18 @@ class KbEvalLedgerService:
 
     async def _mark_failed(self, run: KbEvalRun, error: str) -> None:
         """失败收尾。前面的异常可能已经把这条事务弄脏了，所以先回滚再重取一次行。"""
+        run_no = run.run_no
+        # 取号必须发生在回滚之前：回滚会把这一行标记成过期，之后读它的属性要隐式补一次 IO，
+        # 而异步会话里那次 IO 会抛 MissingGreenlet——结果就是失败状态写不回表里，
+        # 行永远停在 running，页面上一切看起来还在跑，而进程内的锁早就放了。
         try:
             await self._uow.rollback()
-            fresh = await self._uow.kb_eval_runs.get_by_run_no(run.run_no)
+            fresh = await self._uow.kb_eval_runs.get_by_run_no(run_no)
             if fresh is None:
                 return
             await self._finish_run(fresh, status="failed", error=error)
         except Exception:  # noqa: BLE001 失败收尾再失败只能记日志，否则原始错误就没人看得见了
-            logger.exception("评估 %s 的失败状态写不回表里，需要人工核对这一行", run.run_no)
+            logger.exception("评估 %s 的失败状态写不回表里，需要人工核对这一行", run_no)
 
     # ------------------------------ 读 ------------------------------
     async def list_runs(self, limit: int = 10) -> list[KbEvalRunBriefOut]:
@@ -329,7 +349,7 @@ class KbEvalLedgerService:
             done=run.done,
             current=run.current_case_no,
             stats=run.stats or {},
-            rows=[_row_out(item, names.get(item.reviewed_by)) for item in items],
+            rows=[_row_out(item, names.get(item.reviewed_by), run.k) for item in items],
             summary=run.summary,
             report=run.report,
             report_path=run.report_path,
@@ -356,6 +376,9 @@ class KbEvalLedgerService:
         items = await self._uow.kb_eval_run_items.list_by_run_ids([left.id, right.id])
         names = await self._reviewer_names(items)
         by_run: dict[int, dict[str, KbEvalRowOut]] = {left.id: {}, right.id: {}}
+        # 两侧各自的 K：分项得分是"前 K 条覆盖几个分项"，比的是两次运行当时的取值，
+        # 拿同一个 K 去算两边，就等于把右轮的分数按左轮的上下文长度重算了一遍
+        k_by_run = {left.id: left.k, right.id: right.k}
         order: list[str] = []
         for item in items:
             bucket = by_run.get(item.run_id)
@@ -363,7 +386,9 @@ class KbEvalLedgerService:
                 continue
             if item.case_no not in order:
                 order.append(item.case_no)
-            bucket[item.case_no] = _row_out(item, names.get(item.reviewed_by))
+            bucket[item.case_no] = _row_out(
+                item, names.get(item.reviewed_by), k_by_run[item.run_id]
+            )
         # 左边的顺序就是先跑那一轮的出题顺序；右边新增的题号追加在尾部
         order = [no for no in order if no in by_run[left.id]] + [
             no for no in order if no in by_run[right.id] and no not in by_run[left.id]
@@ -411,12 +436,15 @@ class KbEvalLedgerService:
             item.reviewed_at = datetime.now()
         item = await self._uow.kb_eval_run_items.add(item)
         await self._uow.commit()
-        await self._recalculate_run(item.run_id)
+        run = await self._recalculate_run(item.run_id)
         names = await self._reviewer_names([item])
-        return _row_out(item, names.get(item.reviewed_by))
+        return _row_out(item, names.get(item.reviewed_by), run.k if run else None)
 
-    async def _recalculate_run(self, run_id: int) -> None:
+    async def _recalculate_run(self, run_id: int) -> KbEvalRun | None:
         """评价变了，指标与报表就重算。只改表里的版本，报表文件不动。
+
+        把这一行返回给调用方，是为了让 ``review_item`` 顺手取到那一次运行的 K——
+        分项得分是"前 K 条覆盖几个分项"，没有 K 就算不出这一格。
 
         文件不跟着改是有原因的：全平台只有一个 ``检索评估报告.md``，
         回填半年前那次运行的评价会把当前那份盖成旧的。文件是跑批收尾当时的快照，
@@ -425,11 +453,11 @@ class KbEvalLedgerService:
         run = await self._uow.kb_eval_runs.get(run_id)
         if run is None or run.status != "succeeded":
             # 没跑完的运行没有报表可重算，指标也还是空的
-            return
+            return run
         items = await self._uow.kb_eval_run_items.list_by_run(run_id)
         names = await self._reviewer_names(items)
-        rows = [_row_dict(item, names.get(item.reviewed_by)) for item in items]
-        run.summary = metrics(rows, run.k_sweep)
+        rows = [_row_dict(item, names.get(item.reviewed_by), run.k) for item in items]
+        run.summary = metrics(rows, k=run.k, sweep=run.k_sweep)
         run.report = render_report(
             run.stats or {},
             rows,
@@ -440,6 +468,7 @@ class KbEvalLedgerService:
         )
         await self._uow.kb_eval_runs.add(run)
         await self._uow.commit()
+        return run
 
     # ------------------------------ 启动收尾 ------------------------------
     async def reconcile_interrupted(self) -> int:
@@ -481,15 +510,23 @@ def _brief(run: KbEvalRun) -> KbEvalRunBriefOut:
     )
 
 
-def _row_dict(item: KbEvalRunItem, reviewer_name: str | None = None) -> dict[str, Any]:
-    """结果行 → evaluate() 那种题面字典，好让 metrics/render_report 复用同一套算法。"""
-    return {
+def _row_dict(
+    item: KbEvalRunItem, reviewer_name: str | None = None, k: int | None = None
+) -> dict[str, Any]:
+    """结果行 → evaluate() 那种题面字典，好让 metrics/render_report 复用同一套算法。
+
+    名次几个量不另存列，一律从 ``retrieved`` 的证据格回读：存一份数字、再留一份能推出它的证据，
+    迟早会不一致——尤其改了判定关键词之后重算的那一次，数字该跟着证据走。
+    ``k`` 只有分项得分要用（前 K 条覆盖几个分项），取不到就不填这一格。
+    """
+    row: dict[str, Any] = {
         "id": item.case_no,
         "kind": item.kind,
         "question": item.question,
         "expected_knowledge": item.expected_knowledge,
         "expect_keywords": list(item.expect_keywords),
         "expect_mode": item.expect_mode,
+        "expect_parts": [list(part) for part in (item.expect_parts or [])] or None,
         "review_note": item.review_note,
         "hit": item.hit,
         "recall_by_k": dict(item.recall_by_k),
@@ -503,7 +540,13 @@ def _row_dict(item: KbEvalRunItem, reviewer_name: str | None = None) -> dict[str
         "reviewed_by_name": reviewer_name,
         "reviewed_at": item.reviewed_at,
     }
+    row["first_rank"] = first_rank(row)
+    row["full_rank"] = full_rank(row)
+    row["part_score"] = part_score_at(row, k) if k is not None else None
+    return row
 
 
-def _row_out(item: KbEvalRunItem, reviewer_name: str | None = None) -> KbEvalRowOut:
-    return KbEvalRowOut.model_validate({**_row_dict(item, reviewer_name), "item_id": item.id})
+def _row_out(
+    item: KbEvalRunItem, reviewer_name: str | None = None, k: int | None = None
+) -> KbEvalRowOut:
+    return KbEvalRowOut.model_validate({**_row_dict(item, reviewer_name, k), "item_id": item.id})

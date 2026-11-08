@@ -31,6 +31,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin
@@ -69,7 +70,12 @@ class KbEvalRun(Base, TimestampMixin):
     # 那个数字是在几篇文档、哪个嵌入模型下跑出来的
     stats: Mapped[dict | None] = mapped_column(JSON, comment="语料台账与模型参数快照")
     summary: Mapped[dict | None] = mapped_column(JSON, comment="各项指标（与报表同源）")
-    report: Mapped[str | None] = mapped_column(Text, comment="Markdown 报表全文")
+    report: Mapped[str | None] = mapped_column(
+        # 逐题证据带片段全文之后，30 题那一份报表实测 126 KB；MySQL 的 TEXT 上限是 65535 字节
+        # （不是字符），收尾写库会 1406 截断，整轮指标与报表都落不进去。
+        Text().with_variant(mysql.LONGTEXT(), "mysql"),
+        comment="Markdown 报表全文",
+    )
     report_path: Mapped[str | None] = mapped_column(String(512), comment="报表文件路径，未写盘为空")
     error: Mapped[str | None] = mapped_column(String(512), comment="失败或中断原因")
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, comment="结束时间")

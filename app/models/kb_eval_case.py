@@ -45,4 +45,10 @@ class KbEvalCase(Base, TimestampMixin):
     expect_mode: Mapped[str] = mapped_column(
         String(8), nullable=False, default="any", comment="关键词口径: any 任一/all 全部"
     )
+    # 跨小节的多部分题：每个内层列表是一个分项的同义词，分项内任一命中即算该分项。
+    # 空（None）表示单部分题，判定仍然只看 expect_keywords + expect_mode。
+    # 用 JSON 而不是拆一张 t_kb_eval_case_part 表：分项从不单独查询，读一道题就必读它的全部分项
+    expect_parts: Mapped[list[list[str]] | None] = mapped_column(
+        JSON, comment="分项判定关键词，多部分题才有；每项内任一命中算该项"
+    )
     review_note: Mapped[str | None] = mapped_column(String(512), comment="人工复核要点")

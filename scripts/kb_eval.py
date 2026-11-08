@@ -38,6 +38,11 @@ def _write(out: Path, text: str) -> None:
     out.write_text(text, encoding="utf-8")
 
 
+def _num(value: float | None) -> str:
+    """这一轮没有可回答题时指标是 None，打成 —；打成 0.000 会被读成检索全错。"""
+    return "—" if value is None else f"{value:.3f}"
+
+
 async def _run(out: Path, k: int, sweep: list[int], generate: bool) -> dict[str, object]:
     await init_engine()
     try:
@@ -56,9 +61,10 @@ async def _run(out: Path, k: int, sweep: list[int], generate: bool) -> dict[str,
             )
 
             async def report_progress(done: int, total: int, row: dict[str, object]) -> None:
+                rank = row["first_rank"]
                 print(
                     f"[{done}/{total}] {row['id']} 命中={'是' if row['hit'] else '否'} "
-                    f"用 {row['elapsed_ms']} ms"
+                    f"首个命中第 {rank if rank else '—'} 名 用 {row['elapsed_ms']} ms"
                 )
 
             stats, rows = await evaluate(
@@ -71,8 +77,12 @@ async def _run(out: Path, k: int, sweep: list[int], generate: bool) -> dict[str,
             )
         report = render_report(stats, rows, k=k, sweep=sweep, generate=generate)
         await asyncio.to_thread(_write, out, report)
-        summary = metrics(rows, sweep)
-        print(f"检索命中率 {summary['hits']}/{summary['answerable_total']}；报表已写入 {out}")
+        summary = metrics(rows, k=k, sweep=sweep)
+        print(
+            f"检索命中率 {summary['hits']}/{summary['answerable_total']}，"
+            f"MRR@{k} {_num(summary['mrr'])}，P@{k} {_num(summary['precision'])}，"
+            f"分项覆盖 {_num(summary['part_score'])}；报表已写入 {out}"
+        )
         return summary
     finally:
         await dispose_engine()

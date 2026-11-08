@@ -1,31 +1,38 @@
 <script setup>
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 
 import MarkdownLite from '@/components/MarkdownLite.vue'
 import PageCard from '@/components/PageCard.vue'
 import { chatApi, kbApi } from '@/api'
+import { useChatStreamStore } from '@/stores/chatStream'
 import { useUserStore } from '@/stores/user'
 
 /**
  * 智能问答：中间一整条对话流，会话历史收到右侧。
  *
- * 三个和后端约定相关的实现点：
+ * 四个和后端约定相关的实现点：
  * 1. 会话是懒创建的 —— 进页面不建会话，第一次提问才建。否则每个点开菜单的人
  *    都会在 t_chat_session 留一条空会话，列表被自己的误点塞满；
  * 2. 历史分页取的是「最后一页」：接口按 id 正序返回，page=1 是最早的消息，
  *    直接拿第一页会把开场白当成最近对话显示出来；
  * 3. 出处是 assistant 行的 citations 快照，不是实时检索结果：
- *    源文档改版或删除后，老答案仍要对得上当时看到的资料。
+ *    源文档改版或删除后，老答案仍要对得上当时看到的资料；
+ * 4. 答案是流式的：delta 事件逐段累加到这一轮的 text 上，done 事件带着「出处闸门
+ *    清洗并落库后的定稿」整段替换。闸门只能在正文全部到手后逐字核对，
+ *    所以流里下发的是模型原文，收尾那一下可能有个别字句变化——那不是重打一遍，
+ *    是「资料里没有的页面路径」被降级掉了；
+ * 5. 生成中的那一轮存在 useChatStreamStore 里，不在这个组件里：切到别的菜单不会
+ *    把连接掐掉（见 store 的说明），回到本页时按会话 id 接回来继续显示。
  */
 const PAGE_SIZE = 200
 
 const userStore = useUserStore()
+const chatStream = useChatStreamStore()
 const sessions = ref([])
 const currentId = ref(null)
 const messages = ref([])
 const draft = ref('')
-const sending = ref(false)
 const loadingMessages = ref(false)
 const pageNo = ref(1)
 const scrollRef = ref(null)
@@ -36,6 +43,8 @@ const documentCount = ref(null)
 const current = computed(() => sessions.value.find((item) => item.id === currentId.value) ?? null)
 const hasEarlier = computed(() => pageNo.value > 1)
 const canReadKbLedger = computed(() => userStore.hasPermission('kb:view'))
+/** 挂在这会话上的那一轮：不在本页生成时是 null，所以切会话不会串内容 */
+const pending = computed(() => (chatStream.belongsTo(currentId.value) ? chatStream.turn : null))
 
 /** 右侧列表要窄，日期用 M/D HH:mm；跨年时补上年份 */
 function formatSessionTime(value) {
@@ -61,6 +70,8 @@ async function loadSessions() {
 async function selectSession(id) {
   currentId.value = id
   await loadMessages(id)
+  // 生成期间切走过又切回来：这一轮可能已经结束了，库里现在有它的两行
+  await finishTurn()
 }
 
 async function loadMessages(id) {
@@ -113,30 +124,41 @@ async function ensureSession() {
 
 async function onSend() {
   const question = draft.value.trim()
-  if (!question || sending.value) return
-
-  sending.value = true
+  if (!question) return
+  if (chatStream.isGenerating) {
+    ElMessage.warning('上一条回答还在生成，等它结束再问')
+    return
+  }
   const sessionId = await ensureSession()
-  // 先把提问就地贴进气泡：生成要走检索 + 大模型，几秒到几十秒的空等
-  // 如果不立刻回显，用户会以为没发送成功而再按一次，等于问两遍、扣两遍
-  messages.value = [...messages.value, { id: null, role: 'user', content: question }]
   draft.value = ''
+  // 故意不 await：生成要几秒到几十秒，这期间用户可能切到别的菜单，那个组件都已卸载，
+  // 把收尾绑在这次调用的 then 里就会丢。收尾统一走 finishTurn ——
+  // 还在本页由下面的 status 监听立刻触发，回来的时候由 selectSession 补上。
+  void chatStream.start({ sessionId, question })
   await scrollToBottom()
+}
 
-  try {
-    const out = await chatApi.ask(sessionId, { question })
-    messages.value = [...messages.value, out.answer]
-    await refreshSessionCard(sessionId)
-    await scrollToBottom()
-    if (out.history_dropped > 0) {
-      ElMessage.info(`上下文超出记忆窗口，本轮未送入最早 ${out.history_dropped} 条消息`)
+/** 收掉已经结束的那一轮：定稿从库里重取，不让界面留一份和库里不一致的副本 */
+async function finishTurn() {
+  const turn = chatStream.turn
+  if (!turn || turn.status === 'generating' || turn.sessionId !== currentId.value) return
+  chatStream.consume(turn.sessionId)
+  if (turn.status === 'done') {
+    await loadMessages(turn.sessionId)
+    await refreshSessionCard(turn.sessionId)
+    if (turn.out.history_dropped > 0) {
+      ElMessage.info(`上下文超出记忆窗口，本轮未送入最早 ${turn.out.history_dropped} 条消息`)
     }
-  } catch {
-    // 失败整轮不落库（后端保证），把就地贴上的提问也撤掉，界面与库里保持一致
-    messages.value = messages.value.filter((item) => item.id !== null)
-    draft.value = question
-  } finally {
-    sending.value = false
+    return
+  }
+  if (turn.status === 'failed') {
+    // 整轮没落库（后端保证），问题还回去让用户改一改重问；
+    // 但生成期间输入框是空的着的——现在切页不再打断生成，人可能已经在打下一句了，
+    // 拿旧问题把人家的草稿盖掉比丢答案更让人恼火
+    ElMessage.error(turn.error)
+    if (!draft.value.trim()) draft.value = turn.question
+  } else {
+    ElMessage.info('已停止生成，这一轮没有保存')
   }
 }
 
@@ -172,6 +194,7 @@ async function onRemove(session) {
   }
   await chatApi.remove(session.id)
   ElMessage.success('会话已删除')
+  chatStream.dropFor(session.id)
   if (currentId.value === session.id) {
     currentId.value = null
     messages.value = []
@@ -198,6 +221,13 @@ onMounted(async () => {
     documentCount.value = null
   }
 })
+
+// 生成结束（或失败/被停止）就收场。这里不监听组件卸载——离开页面时连接要留着继续跑，
+// 那正是把这一轮搬进 store 的目的。
+watch(() => chatStream.turn?.status, () => void finishTurn())
+// 每来一段正文滚到底：用户手动往上翻历史时也会被带着走，但答案在底下，
+// 不滚的话看上去像卡住了
+watch(() => (pending.value ? chatStream.turn.text.length : 0), () => void scrollToBottom())
 </script>
 
 <template>
@@ -266,18 +296,33 @@ onMounted(async () => {
             </div>
           </div>
 
-          <div v-if="sending" class="qa__answer">
-            <span class="qa__avatar">智</span>
-            <div class="qa__answer-body">
-              <div class="qa__answer-head">
-                <span class="qa__who">智算云助手</span>
+          <!-- 生成中的那一轮读的是 store，不是 messages：这一轮还没落库，
+               切走再回来时历史会重取，它不能冒充成历史里的一行 -->
+          <template v-if="pending">
+            <div class="qa__turn">
+              <div class="qa__user">
+                <p class="qa__user-text">{{ pending.question }}</p>
+                <span class="qa__avatar qa__avatar--me">我</span>
               </div>
-              <p class="qa__pending">正在检索知识库并生成答案…</p>
             </div>
-          </div>
+            <div class="qa__turn">
+              <div class="qa__answer">
+                <span class="qa__avatar">智</span>
+                <div class="qa__answer-body">
+                  <div class="qa__answer-head">
+                    <span class="qa__who">智算云助手</span>
+                  </div>
+                  <!-- 第一个字之前只能给一句话；正文一开始流进就当场渲染，
+                       出处闸门要等全文到手才能核对，所以这一段个别字句会在收尾时被替换 -->
+                  <MarkdownLite v-if="pending.text" class="qa__markdown" :text="pending.text" />
+                  <p v-else class="qa__pending">正在检索知识库并生成答案…</p>
+                </div>
+              </div>
+            </div>
+          </template>
 
           <el-empty
-            v-if="!messages.length && !sending"
+            v-if="!messages.length && !pending"
             description="问点什么，答案会带上知识库里的出处"
             :image-size="80"
           />
@@ -300,14 +345,20 @@ onMounted(async () => {
               回车发送 · Shift + Enter 换行
               <template v-if="documentCount !== null"> · 已连接 {{ documentCount }} 份资料</template>
             </span>
-            <el-button
-              type="primary"
-              :disabled="!draft.trim()"
-              :loading="sending"
-              @click="onSend"
-            >
-              发送问题
-            </el-button>
+            <span class="qa__actions">
+              <el-button v-if="chatStream.isGenerating" size="small" @click="chatStream.stop()">
+                停止生成
+              </el-button>
+              <el-button
+                type="primary"
+                size="small"
+                :disabled="!draft.trim() || chatStream.isGenerating"
+                :loading="chatStream.isGenerating"
+                @click="onSend"
+              >
+                发送问题
+              </el-button>
+            </span>
           </div>
           <p class="qa__disclaimer">AI 生成的内容请结合原始资料核对。</p>
         </div>
@@ -330,6 +381,9 @@ onMounted(async () => {
           <div class="qa__session-main">
             <span class="qa__session-title">{{ item.title }}</span>
             <span class="qa__session-meta">
+              <span v-if="chatStream.isGenerating && chatStream.turn.sessionId === item.id">
+                正在生成 ·
+              </span>
               {{ item.turn_count }} 轮 ·
               {{ formatSessionTime(item.last_message_at ?? item.created_at) }}
             </span>
@@ -627,6 +681,12 @@ onMounted(async () => {
 .qa__hint {
   font-size: 12px;
   color: var(--acc-text-secondary);
+}
+
+.qa__actions {
+  display: inline-flex;
+  gap: var(--acc-gap-xs);
+  align-items: center;
 }
 
 .qa__disclaimer {

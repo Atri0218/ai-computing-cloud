@@ -363,6 +363,76 @@ async def test_llm_rejects_empty_answer() -> None:
         await client.chat(build_messages(question="?", context="x"))
 
 
+def _sse_body(*pieces: str) -> bytes:
+    """按 OpenAI 兼容协议拼一段流式响应体：心跳、正文分片、只带 usage 的收尾帧、[DONE]。"""
+    frames = [b": ping\n\n"]
+    frames += [
+        (
+            "data: "
+            + json.dumps({"choices": [{"delta": {"content": piece}}]}, ensure_ascii=False)
+            + "\n\n"
+        ).encode("utf-8")
+        for piece in pieces
+    ]
+    frames.append(b'data: {"choices": [], "usage": {"total_tokens": 7}}\n\n')
+    frames.append(b"data: [DONE]\n\n")
+    return b"".join(frames)
+
+
+def _stream_client(body: bytes, *, status: int = 200) -> LlmClient:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, content=body, headers={"Content-Type": "text/event-stream"})
+
+    return LlmClient(api_key="sk-test", transport=httpx.MockTransport(handler))
+
+
+async def test_llm_stream_yields_pieces_in_order_and_asks_for_streaming() -> None:
+    recorded: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        recorded.append(json.loads(request.content.decode()))
+        return httpx.Response(200, content=_sse_body("按 [1] ", "是 25 元/卡时。"))
+
+    client = LlmClient(api_key="sk-test", transport=httpx.MockTransport(handler))
+    got = [
+        piece
+        async for piece in client.chat_stream(
+            build_messages(question="GPU 多少钱？", context="[1] 单价 25 元/卡时")
+        )
+    ]
+
+    assert got == ["按 [1] ", "是 25 元/卡时。"], "心跳与 usage 帧都不能变成正文"
+    assert recorded[0]["stream"] is True, "不带 stream 标志就是让服务端一次性返回"
+
+
+async def test_llm_stream_translates_401_before_producing_any_text() -> None:
+    """状态码必须在第一个字之前抛出：吐过字之后响应头已经发给浏览器，再出错只能走事件。"""
+    client = _stream_client(b"invalid api key", status=401)
+    with pytest.raises(ServiceUnavailableError, match="密钥无效"):
+        [piece async for piece in client.chat_stream(build_messages(question="?", context="x"))]
+
+
+async def test_llm_stream_aborts_on_unparsable_chunk() -> None:
+    """半截 JSON 不能跳过：跳过就是"答案看着完整、其实缺一段"，
+    缺的那段还会连同错误结论一起落进历史，下一轮被当成资料引用。"""
+    client = _stream_client(b'data: {"choices": [{"delta": {"content": "\xe4\xb8')
+    with pytest.raises(ServiceUnavailableError, match="无法解析"):
+        [piece async for piece in client.chat_stream(build_messages(question="?", context="x"))]
+
+
+async def test_llm_stream_rejects_answer_with_no_text() -> None:
+    client = _stream_client(b"data: [DONE]\n\n")
+    with pytest.raises(ServiceUnavailableError, match="空答案"):
+        [piece async for piece in client.chat_stream(build_messages(question="?", context="x"))]
+
+
+async def test_llm_stream_refuses_request_without_system_prompt() -> None:
+    """与 chat 同一道闸：流式也不能把"只依据资料作答、必须带编号"那两条丢掉。"""
+    client = _stream_client(_sse_body("答"))
+    with pytest.raises(ServiceUnavailableError, match="system"):
+        [piece async for piece in client.chat_stream([{"role": "user", "content": "?"}])]
+
+
 def _never(request: httpx.Request) -> httpx.Response:  # noqa: ARG001 桩：被调用即失败
     raise AssertionError("这条路径不该发出请求")
 
@@ -421,20 +491,23 @@ def _normalize_path(path: str) -> str:
     return re.sub(r"\{[^/}]+\}", "{}", path)
 
 
+_KB_CORPUS_DIR = Path(__file__).resolve().parents[1] / "data" / "kb"
+
+
 def test_kb_corpus_only_claims_api_paths_the_app_serves() -> None:
     """语料里写到的接口必须真在册：给错接口名是"知识库说一套、代码做一套"里最伤人的那种，
-    模型会照抄引用，用户照着调就是一个 404。"""
+    模型会照抄引用，用户照着调就是一个 404。按业务域拆分的那几篇同样受这条约束。"""
     from app.main import app as fastapi_app
 
-    corpus_file = Path(__file__).resolve().parents[1] / "data" / "kb" / "智算云平台知识库.md"
-    corpus = corpus_file.read_text(encoding="utf-8")
-    claimed = {
-        _normalize_path(match.rstrip("/.-"))
-        for match in re.findall(r"/api/v1/[A-Za-z0-9_/{}.-]+", corpus)
-    }
     served = {_normalize_path(p) for p in fastapi_app.openapi()["paths"]}
-    assert claimed, "正则没抓到任何接口，说明语料或这条测试自己失效了"
-    assert claimed <= served, f"语料里这些接口不存在：{sorted(claimed - served)}"
+    claims: dict[str, list[str]] = {}
+    for corpus_file in sorted(_KB_CORPUS_DIR.glob("*.md")):
+        corpus = corpus_file.read_text(encoding="utf-8")
+        for match in re.findall(r"/api/v1/[A-Za-z0-9_/{}.-]+", corpus):
+            claims.setdefault(_normalize_path(match.rstrip("/.-")), []).append(corpus_file.name)
+    assert claims, "正则没抓到任何接口，说明语料或这条测试自己失效了"
+    wrong = {path: sorted(set(files)) for path, files in claims.items() if path not in served}
+    assert not wrong, f"语料里这些接口不存在：{wrong}"
 
 
 def test_build_system_prompt_renders_the_caller_role() -> None:

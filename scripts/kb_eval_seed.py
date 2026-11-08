@@ -40,6 +40,7 @@ def _cases(data: dict) -> list[KbEvalCaseIn]:
             expected_knowledge=item.get("expected_knowledge"),
             expect_keywords=item.get("expect_keywords") or [],
             expect_mode=item.get("expect_mode", "any"),
+            expect_parts=item.get("expect_parts") or None,
             review_note=item.get("review_note"),
         )
         for item in data["questions"]

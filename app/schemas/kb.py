@@ -241,6 +241,13 @@ class KbEvalStartIn(AppBaseModel):
 
 
 class KbEvalHitOut(AppBaseModel):
+    """召回片段的前端视图。
+
+    库里存的单元格还带 ``text``（片段全文）与 ``parts``（逐分项命中标记），这里刻意不声明：
+    ``extra`` 默认忽略，跑批轮询接口每次都返回整份快照，把 10 段全文塞进去只是让每一次
+    轮询都多拖几十 KB，而页面上没有地方显示它——要看全文，下载报表。
+    """
+
     chunk_id: str
     document_name: str | None = None
     section_title: str | None = None
@@ -258,8 +265,18 @@ class KbEvalRowOut(AppBaseModel):
     expected_knowledge: str | None = None
     expect_keywords: list[str] = Field(default_factory=list)
     expect_mode: str = "any"
+    expect_parts: list[list[str]] | None = None
     review_note: str | None = None
     hit: bool
+    first_rank: int | None = Field(
+        default=None, description="首个沾到预期依据的片段位次（1 起），整轮召回里都没有则为空"
+    )
+    full_rank: int | None = Field(
+        default=None, description="全部分项都凑齐的最早位次；单部分题与 first_rank 同值"
+    )
+    part_score: float | None = Field(
+        default=None, description="前 K 个片段覆盖了几个分项（0~1），多部分题才有渐变分"
+    )
     recall_by_k: dict[str, bool] = Field(default_factory=dict)
     retrieved: list[KbEvalHitOut] = Field(default_factory=list)
     answer: str | None = None
@@ -296,6 +313,11 @@ class KbEvalCaseIn(AppBaseModel):
         default_factory=list, max_length=20, description="命中判定关键词，最多 20 个"
     )
     expect_mode: KbEvalExpectMode = Field(default="any", description="any 任一命中 / all 全部命中")
+    expect_parts: list[list[str]] | None = Field(
+        default=None,
+        max_length=6,
+        description="多部分题的分项关键词，每项内任一命中即算该项",
+    )
     review_note: str | None = Field(default=None, max_length=512, description="人工复核要点")
 
     @field_validator("case_no")
@@ -323,9 +345,44 @@ class KbEvalCaseIn(AppBaseModel):
                 cleaned.append(text)
         return cleaned
 
+    @field_validator("expect_parts")
+    @classmethod
+    def _normalize_parts(cls, value: list[list[str]] | None) -> list[list[str]] | None:
+        """分项每项至少一个关键词、项内去重；不足两项直接拒掉。
+
+        只留一种写法：单部分题走 expect_keywords + expect_mode，让分项表退化成一个分项
+        看着无害，但同一条题就有了两个都能说"命中"的地方，报表里分不清按哪个算的。
+        """
+        if value is None:
+            return None
+        parts: list[list[str]] = []
+        for raw in value:
+            cleaned = list(dict.fromkeys(word for word in (kw.strip() for kw in raw) if word))
+            if not cleaned:
+                raise ValueError("分项判定里不能有空分项：每一部分都要给出至少一个关键词")
+            if any(len(word) > _KEYWORD_MAX_LENGTH for word in cleaned):
+                raise ValueError(f"分项关键词同样受 {_KEYWORD_MAX_LENGTH} 字上限约束")
+            parts.append(cleaned)
+        if len(parts) < 2:
+            raise ValueError("分项判定至少两部分；只有一部分请改用命中判定关键词")
+        return parts
+
     @model_validator(mode="after")
     def _require_keywords_for_answerable(self) -> KbEvalCaseIn:
-        if self.kind != "uncovered" and not self.expect_keywords:
+        if self.kind == "uncovered":
+            if self.expect_parts:
+                raise ValueError(
+                    "未覆盖题不该有分项判定：它考的是资料里没有时会不会如实说明，"
+                    "给不出预期依据，也就没有分项可凑"
+                )
+            return self
+        if self.expect_parts and not self.expect_keywords:
+            # 分项关键词的并集就是"这一题沾了一点边的片段"的判据，精度与首个命中位次都从它算，
+            # 不必让出题人把同样的词再抄一遍——抄漏一个，precision 就凭空少一块。
+            self.expect_keywords = list(
+                dict.fromkeys(word for part in self.expect_parts for word in part)
+            )
+        if not self.expect_keywords:
             raise ValueError(
                 "可回答题必须给出至少一个命中判定关键词：命中只看召回片段原文是否含这些词，"
                 "没有关键词的题永远判为未命中，命中率会被压成假数字"
@@ -341,6 +398,7 @@ class KbEvalCaseOut(ORMModel):
     expected_knowledge: str | None = None
     expect_keywords: list[str] = Field(default_factory=list)
     expect_mode: str = "any"
+    expect_parts: list[list[str]] | None = None
     review_note: str | None = None
     created_at: datetime
     updated_at: datetime

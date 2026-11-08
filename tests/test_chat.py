@@ -6,13 +6,14 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import datetime
 
 import pytest
 from app.exceptions import NotFoundError, ServiceUnavailableError
 from app.models.chat_message import ChatMessage
 from app.models.chat_session import ChatSession
-from app.schemas.chat import ChatAskIn, ChatSessionCreateIn
+from app.schemas.chat import ChatAnswerOut, ChatAskIn, ChatSessionCreateIn
 from app.services.chat import ChatService
 from app.services.chat_memory import estimate_tokens, trim_history
 from app.services.kb_guard import MENU_MARKER
@@ -169,11 +170,14 @@ class _FakeLlm:
         self.requests: list[list[dict[str, str]]] = []
         self.rewrite_calls: list[tuple[str, list[tuple[str, str]]]] = []
 
-    async def chat(self, messages: list[dict[str, str]]) -> str:
+    async def chat_stream(self, messages: list[dict[str, str]]) -> AsyncIterator[str]:
         self.requests.append(messages)
         if self.fail_with:
             raise ServiceUnavailableError(self.fail_with)
-        return self.answer
+        # 故意拆成两段：整串一次性返回的话，"调用方真的在按流消费"这件事就没被测到
+        half = len(self.answer) // 2
+        yield self.answer[:half]
+        yield self.answer[half:]
 
     async def rewrite_query(self, question: str, history) -> str:
         self.rewrite_calls.append((question, list(history)))
@@ -245,12 +249,34 @@ def _wired(
     return _Wiring(service, uow, sessions, messages, kb, llm)
 
 
+async def _ask(
+    service: ChatService,
+    session_id: int,
+    payload: ChatAskIn,
+    *,
+    user_id: int,
+    role: str | None = None,
+) -> ChatAnswerOut:
+    """走完一整轮并把 ``done`` 事件还原成出参，让下面的用例仍按对象字段断言。
+
+    顺带钉住一件事：done 的 data 必须是能过 ChatAnswerOut 校验的结构，
+    那是前端唯一认的定稿格式。
+    """
+    turn = await service.prepare_turn(session_id, payload, user_id=user_id, role=role)
+    done: dict | None = None
+    async for event in service.stream_turn(turn):
+        if event["event"] == "done":
+            done = event["data"]
+    assert done is not None, "流里没有 done 事件，前端会当成回答中断"
+    return ChatAnswerOut.model_validate(done)
+
+
 # ---------------------------------------------------------------------- 用例
 
 
 async def test_ask_writes_both_rows_and_updates_session_counters() -> None:
     wired = _wired(hits=[_hit()])
-    out = await wired.service.ask(1, ChatAskIn(question="GPU 单价多少？"), user_id=7)
+    out = await _ask(wired.service, 1, ChatAskIn(question="GPU 单价多少？"), user_id=7)
 
     assert [row.role for row in wired.messages.rows] == ["user", "assistant"]
     assert wired.messages.rows[0].content == "GPU 单价多少？"
@@ -268,8 +294,11 @@ async def test_ask_writes_both_rows_and_updates_session_counters() -> None:
 
 async def test_ask_names_the_session_after_the_first_question() -> None:
     wired = _wired(hits=[_hit()])
-    await wired.service.ask(
-        1, ChatAskIn(question="请详细说明智算平台的算力调度策略包含哪些层级和优先级"), user_id=7
+    await _ask(
+        wired.service,
+        1,
+        ChatAskIn(question="请详细说明智算平台的算力调度策略包含哪些层级和优先级"),
+        user_id=7,
     )
     title = wired.sessions.session.title
     assert title != "新会话"
@@ -279,7 +308,7 @@ async def test_ask_names_the_session_after_the_first_question() -> None:
 
 async def test_ask_keeps_an_explicit_title() -> None:
     wired = _wired(session=_session(title="机柜温控专项"), hits=[_hit()])
-    await wired.service.ask(1, ChatAskIn(question="PUE 怎么算？"), user_id=7)
+    await _ask(wired.service, 1, ChatAskIn(question="PUE 怎么算？"), user_id=7)
     assert wired.sessions.session.title == "机柜温控专项"
 
 
@@ -296,7 +325,7 @@ async def test_ask_retrieves_every_turn_and_feeds_trimmed_history() -> None:
         for offset, role in ((0, "user"), (1, "assistant"))
     ]
     wired = _wired(hits=[_hit()], rows=history)
-    out = await wired.service.ask(1, ChatAskIn(question="那包月呢？", top_k=3), user_id=7)
+    out = await _ask(wired.service, 1, ChatAskIn(question="那包月呢？", top_k=3), user_id=7)
 
     # 带指代的原句直接嵌入必然召回错的东西：检索用改写句，正文里仍保留用户原话
     assert wired.llm.rewrite_calls[0][0] == "那包月呢？"
@@ -315,7 +344,7 @@ async def test_ask_retrieves_every_turn_and_feeds_trimmed_history() -> None:
 async def test_first_turn_does_not_pay_for_a_rewrite() -> None:
     """没有历史就没有指代可消，这次前置调用纯属白花钱。"""
     wired = _wired(hits=[_hit()])
-    await wired.service.ask(1, ChatAskIn(question="GPU 单价多少？"), user_id=7)
+    await _ask(wired.service, 1, ChatAskIn(question="GPU 单价多少？"), user_id=7)
 
     assert wired.llm.rewrite_calls == []
     assert wired.kb.calls[0][0] == "GPU 单价多少？"
@@ -330,7 +359,7 @@ async def test_rewrite_failure_falls_back_to_the_original_question() -> None:
         ),
     ]
     wired = _wired(hits=[_hit()], rows=rows, rewrite_fail=True)
-    out = await wired.service.ask(1, ChatAskIn(question="那包月呢？"), user_id=7)
+    out = await _ask(wired.service, 1, ChatAskIn(question="那包月呢？"), user_id=7)
 
     assert len(wired.llm.rewrite_calls) == 1
     assert wired.kb.calls[0][0] == "那包月呢？"
@@ -339,7 +368,7 @@ async def test_rewrite_failure_falls_back_to_the_original_question() -> None:
 
 async def test_ask_stores_citation_snapshot_on_assistant_row() -> None:
     wired = _wired(hits=[_hit(1, 0), _hit(1, 1)])
-    out = await wired.service.ask(1, ChatAskIn(question="能效怎么算？"), user_id=7)
+    out = await _ask(wired.service, 1, ChatAskIn(question="能效怎么算？"), user_id=7)
 
     citations = wired.messages.rows[1].citations
     assert [row.ref_no for row in out.answer.citations or []] == [1, 2]
@@ -361,29 +390,71 @@ async def test_ask_persists_no_page_name_that_the_retrieved_knowledge_lacks() ->
     """落库的是答案正文本身：模型顺手补的菜单名必须在写库前就地被降级，
     否则历史里会留下一条"看起来有出处"的假路径，下一轮还会被当成事实引用。"""
     wired = _wired(hits=[_hit()], answer="GPU 单价 25 元/卡时 [1]，在计费中心 > 套餐价目页面核对。")
-    out = await wired.service.ask(1, ChatAskIn(question="GPU 单价多少？"), user_id=7)
+    out = await _ask(wired.service, 1, ChatAskIn(question="GPU 单价多少？"), user_id=7)
 
     assert "套餐价目" not in out.answer.content and MENU_MARKER in out.answer.content
     assert "25 元/卡时 [1]" in out.answer.content
     assert wired.messages.rows[1].citations[0]["chunk_id"] == "doc1c0"
 
 
+async def test_stream_deltas_are_raw_text_and_done_is_the_guarded_final() -> None:
+    """闸门要拿到全文才能逐字核对，所以 ``delta`` 下发的是模型原文、``done`` 才是定稿。
+
+    这条边界就是"收尾那一下会有一次替换"的由来：界面按 done 整段覆盖，落库的也必须是 done，
+    否则假路径会先进历史、下一轮被当成资料引用。
+    """
+    raw = "GPU 单价 25 元/卡时 [1]，在计费中心 > 套餐价目页面核对。"
+    wired = _wired(hits=[_hit()], answer=raw)
+    turn = await wired.service.prepare_turn(1, ChatAskIn(question="GPU 单价多少？"), user_id=7)
+
+    deltas: list[str] = []
+    done: dict | None = None
+    async for event in wired.service.stream_turn(turn):
+        if event["event"] == "delta":
+            deltas.append(event["data"]["text"])
+        else:
+            done = event["data"]
+
+    assert "".join(deltas) == raw, "逐段拼接必须等于模型原文，流里不做任何加工"
+    assert done is not None and MENU_MARKER in done["answer"]["content"]
+    assert "套餐价目" not in done["answer"]["content"]
+    assert wired.messages.rows[1].content == done["answer"]["content"]
+
+
 async def test_ask_without_hits_still_asks_the_model_but_declares_no_sources() -> None:
     """对话场景不能像 /kb/ask 那样直接拒答：用户会追问"那你自己说"，
     所以照样生成，但提示词里写明本轮没有资料、结论缺少文档依据。"""
     wired = _wired(hits=[])
-    out = await wired.service.ask(1, ChatAskIn(question="今天天气如何？"), user_id=7)
+    out = await _ask(wired.service, 1, ChatAskIn(question="今天天气如何？"), user_id=7)
 
     prompt = wired.llm.requests[0][-1]["content"]
     assert "（无）" in prompt and "缺少文档依据" in prompt
     assert out.answer.citations is None
 
 
+async def test_closing_the_stream_before_done_persists_nothing() -> None:
+    """客户端中途断开：已经吐过字，但那一轮仍然不能落库。
+
+    浏览器关连接是流式特有的失败方式（既不是 503 也不是空答案），
+    留半截答案进历史，下一轮模型会把它当成自己说过的结论接着编。
+    """
+    wired = _wired(hits=[_hit()])
+    turn = await wired.service.prepare_turn(1, ChatAskIn(question="GPU 单价多少？"), user_id=7)
+    events = wired.service.stream_turn(turn)
+    assert (await events.__anext__())["event"] == "delta", "至少已经下发过一个分片"
+
+    await events.aclose()
+
+    assert wired.messages.rows == []
+    assert wired.sessions.session.message_count == 0
+    assert wired.uow.commits == 0
+
+
 async def test_ask_failure_persists_nothing() -> None:
     """生成失败不能留下"问了没答"的悬空轮：整轮不落库，用户重问即可。"""
     wired = _wired(hits=[_hit()], fail_with="百炼 503")
     with pytest.raises(ServiceUnavailableError, match="百炼 503"):
-        await wired.service.ask(1, ChatAskIn(question="GPU 单价？"), user_id=7)
+        await _ask(wired.service, 1, ChatAskIn(question="GPU 单价？"), user_id=7)
     assert wired.messages.rows == []
     assert wired.sessions.session.message_count == 0
     assert wired.uow.commits == 0
@@ -392,7 +463,7 @@ async def test_ask_failure_persists_nothing() -> None:
 async def test_ask_on_foreign_session_is_not_found() -> None:
     wired = _wired(session=_session(owner_id=7), hits=[_hit()])
     with pytest.raises(NotFoundError):
-        await wired.service.ask(1, ChatAskIn(question="?"), user_id=8)
+        await _ask(wired.service, 1, ChatAskIn(question="?"), user_id=8)
     assert wired.messages.rows == []
     assert wired.kb.calls == [], "越权请求不该走到检索那一步"
 

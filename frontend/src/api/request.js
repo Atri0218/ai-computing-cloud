@@ -212,3 +212,111 @@ export const http = {
 }
 
 export default service
+
+/**
+ * SSE 流式 POST（对话助手逐字回答用）。
+ *
+ * 为什么不能用 EventSource：它带不了 Authorization 头，而这里的 access token 就在头里
+ * （平台不是 cookie 会话）。所以自己用 fetch + ReadableStream 读，并在这里补完
+ * 401 静默续期重放、把错误信封拆成一句可读文案 —— 与 axios 拦截器同一套口径，
+ * 否则流式接口会在 token 到期那天变成"每次都得重新登录"。
+ *
+ * 失败一律 reject，文案就是该显示给用户的那句；这一层不弹 toast：
+ * 流式路上有两个失败来源（HTTP 错误、流内 error 事件），层里弹一次、
+ * 调用方再弹一次就会出现同一句话顶两遍。
+ *
+ * resolve 的是 `done` 事件的数据（闸门清洗并落库后的定稿）；
+ * onEvent 收到 done/error 之外的事件（目前只有 delta 正文增量）。
+ */
+export async function streamPost(url, data, { onEvent, signal } = {}) {
+  const send = () =>
+    fetch(`${baseURL}${url}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+      },
+      body: JSON.stringify(data),
+      signal,
+    })
+
+  let response = await send()
+  if (response.status === 401) {
+    try {
+      await refreshAccessToken()
+    } catch {
+      ElMessage.error('登录已失效，请重新登录')
+      dropSessionAndRedirect()
+      throw new Error('登录已失效，请重新登录')
+    }
+    response = await send()
+  }
+  if (!response.ok) throw new Error(await readErrorMessage(response))
+  if (!response.body) throw new Error('浏览器未提供流式响应体，无法逐字显示')
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  const state = { result: null, failure: null }
+  let buffer = ''
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (value) buffer += decoder.decode(value, { stream: true })
+    if (done) break
+    let index = buffer.indexOf('\n\n')
+    while (index !== -1) {
+      readFrame(buffer.slice(0, index))
+      buffer = buffer.slice(index + 2)
+      if (state.failure) break
+      index = buffer.indexOf('\n\n')
+    }
+    if (state.failure) {
+      // 服务端已经报了错，后面不会再有正文：主动关掉响应体，别让连接挂着
+      await reader.cancel()
+      throw state.failure
+    }
+  }
+  buffer += decoder.decode()
+  if (buffer.trim()) readFrame(buffer)
+  if (state.failure) throw state.failure
+  if (!state.result) {
+    // 流断了却没收到 done：答案只生成了一半，半截话不能当结论显示
+    throw new Error('回答中断，本轮没有落库，请重新提问')
+  }
+  return state.result
+
+  function readFrame(frame) {
+    const lines = frame.split('\n')
+    const head = lines.find((line) => line.startsWith('event:'))
+    const name = (head ? head.slice(6) : 'message').trim()
+    const payload = lines
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trimStart())
+      .join('\n')
+    if (!payload) return
+    let event
+    try {
+      event = JSON.parse(payload)
+    } catch {
+      state.failure = new Error('回答数据异常，本轮没有落库，请重新提问')
+      return
+    }
+    if (name === 'done') state.result = event
+    else if (name === 'error') state.failure = new Error(event.message || '回答失败，请稍后重试')
+    else onEvent?.(name, event)
+  }
+}
+
+/** 与拦截器同一套取值口径：有信封读 message，没信封（网关/未捕获异常）给兜底文案。 */
+async function readErrorMessage(response) {
+  let message = ''
+  try {
+    message = (await response.json())?.message ?? ''
+  } catch {
+    /* 非 JSON 错误体：网关或未捕获异常，只能按状态码说 */
+  }
+  if (message) return message
+  if (response.status === 401) return '登录已失效，请重新登录'
+  if (response.status >= 500) return '服务异常，请稍后重试'
+  return `请求失败（${response.status}）`
+}
