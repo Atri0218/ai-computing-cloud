@@ -1,4 +1,4 @@
-"""供 MCP Server 调用的真实只读业务查询。"""
+"""供 MCP Server 调用的真实业务查询。"""
 
 from __future__ import annotations
 
@@ -162,6 +162,116 @@ class AgentToolService:
         start, end = month_bounds(month)
         result = await self._uow.alerts.summary_in_range(start, end)
         return {"month": month, **result}
+
+    async def alert_reports(
+        self,
+        user: User,
+        *,
+        status: str | None = None,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        """待分诊报障的最小工具视图，客户只能看到自己的工单。"""
+        rows = await self._uow.alert_reports.list_all(
+            filters={
+                "customer_id": _customer_scope(user),
+                "status": status,
+            },
+            order_by="-id",
+            limit=limit,
+        )
+        jobs = await self._uow.jobs.list_by_ids(sorted({row.job_id for row in rows}))
+        job_nos = {job.id: job.job_no for job in jobs}
+        return {
+            "count": len(rows),
+            "items": [
+                {
+                    "report_id": row.id,
+                    "job_id": row.job_id,
+                    "job_no": job_nos.get(row.job_id),
+                    "customer_id": row.customer_id,
+                    "content": row.content,
+                    "status": row.status,
+                    "device_id": row.device_id,
+                    "alert_id": row.alert_id,
+                    "handle_note": row.handle_note,
+                    "created_at": row.created_at.isoformat(),
+                }
+                for row in rows
+            ],
+        }
+
+    async def alerts(
+        self,
+        user: User,
+        *,
+        status: str | None = None,
+        level: str | None = None,
+        limit: int = 10,
+    ) -> dict[str, Any]:
+        if user.role == "customer":
+            raise NotFoundError("告警")
+        rows = await self._uow.alerts.list_all(
+            filters={"status": status, "level": level},
+            order_by="-alert_time",
+            limit=limit,
+        )
+        codes = await self._uow.devices.code_map(row.device_id for row in rows)
+        return {
+            "count": len(rows),
+            "items": [
+                {
+                    "alert_id": row.id,
+                    "device_id": row.device_id,
+                    "device_code": codes.get(row.device_id),
+                    "alert_type": row.alert_type,
+                    "level": row.level,
+                    "content": row.content,
+                    "status": row.status,
+                    "handler_id": row.handler_id,
+                    "alert_time": row.alert_time.isoformat(),
+                }
+                for row in rows
+            ],
+        }
+
+    async def alert_detail(self, user: User, alert_id: int) -> dict[str, Any]:
+        if user.role == "customer":
+            raise NotFoundError("告警")
+        alert = await self._uow.alerts.get_or_raise(alert_id, "告警")
+        codes = await self._uow.devices.code_map([alert.device_id])
+        return {
+            "alert_id": alert.id,
+            "device_id": alert.device_id,
+            "device_code": codes.get(alert.device_id),
+            "alert_type": alert.alert_type,
+            "level": alert.level,
+            "content": alert.content,
+            "status": alert.status,
+            "handler_id": alert.handler_id,
+            "alert_time": alert.alert_time.isoformat(),
+        }
+
+    async def device_detail(self, user: User, device_code: str) -> dict[str, Any]:
+        """分诊需要设备内部 ID，但模型只应看到设备编码和最小运行字段。"""
+        if user.role not in {"admin", "operator"}:
+            raise NotFoundError("设备")
+        rows = await self._uow.devices.list_all(
+            filters={"device_code": device_code.strip().upper()},
+            limit=1,
+        )
+        if not rows:
+            raise NotFoundError("设备")
+        device = rows[0]
+        return {
+            "device_id": device.id,
+            "device_code": device.device_code,
+            "device_type": device.device_type,
+            "status": device.status,
+            "model": device.model,
+            "gpu_model": device.gpu_model,
+            "cpu_cores": device.cpu_cores,
+            "memory_gb": device.memory_gb,
+        }
 
     async def monthly_report_facts(self, user: User, month: str) -> dict[str, Any]:
         """一次返回月报所需事实，FlanGraph 仍按节点逐步调用。"""

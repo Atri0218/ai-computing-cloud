@@ -1,16 +1,16 @@
-"""Agent 1：ReAct 任务保障助手。"""
+"""Agent 1：ReAct 算力任务处置助手。"""
 
 from __future__ import annotations
 
 from app.agents.contracts import AgentExecutionResult, RunBudget, RunContext, StepSink
-from app.agents.react_engine import SERVICE_REACT_PROMPT, ReActEngine
+from app.agents.react_engine import JOB_ACTION_PROMPT, ReActEngine
 from app.agents.tool_gateway import ToolGateway
 from app.services.kb import KbService
 from app.services.kb_llm import LlmClient
 
 
 class ServiceAgent:
-    key = "service"
+    key = "job"
     architecture = "react"
 
     def __init__(
@@ -30,7 +30,7 @@ class ServiceAgent:
             context=context,
             budget=budget,
             sink=sink,
-            scope="service",
+            scope="job",
             knowledge_enabled=knowledge_enabled,
         )
         self._engine = ReActEngine(model=llm, gateway=gateway, budget=budget)
@@ -38,6 +38,6 @@ class ServiceAgent:
 
     async def run(self, question: str) -> AgentExecutionResult:
         return await self._engine.run(
-            system_prompt=self._system_prompt or SERVICE_REACT_PROMPT,
+            system_prompt=self._system_prompt or JOB_ACTION_PROMPT,
             question=question,
         )

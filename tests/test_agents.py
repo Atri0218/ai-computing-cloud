@@ -3,21 +3,19 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
+from app.agents.alert_agent import AlertClosureAgent
 from app.agents.catalog import AGENTS
-from app.agents.contracts import (
-    RunBudget,
-    RunContext,
-    ToolObservation,
-)
+from app.agents.contracts import RunBudget, RunContext, ToolObservation
 from app.agents.dify_client import DifyClient
 from app.agents.react_engine import ReActEngine
-from app.agents.report_agent import ReportAgent
 from app.agents.router_agent import RouterAgent
 from app.agents.tool_gateway import ToolGateway
 from app.agents.tool_specs import TOOL_ALLOWLISTS
+from app.main import create_app
 from app.services.kb_llm import LlmToolCall, LlmToolReply
 from app.services.secret_box import decrypt_api_key, encrypt_api_key
 
@@ -43,10 +41,10 @@ class FakeKb:
             chunk_id="chunk-1",
             document_id=1,
             chunk_index=0,
-            text="排队中的任务可以取消，预付金额按未使用时长退回。",
+            text="排队任务调整优先级须由调度员确认；任务规则以真实状态为准。",
             similarity=0.92,
             page_no=3,
-            section_title="任务取消",
+            section_title="任务处置",
         )
         return [hit], {1: "05_任务调度与作业生命周期.md"}
 
@@ -55,22 +53,55 @@ class FakeMcp:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, object]]] = []
 
-    async def call(self, name: str, arguments: dict[str, object]):
+    async def call(
+        self,
+        name: str,
+        arguments: dict[str, object],
+        *,
+        extra_headers: dict[str, str] | None = None,
+    ):
         self.calls.append((name, arguments))
-        assert name == "get_job_status"
-        return {
-            "job_no": arguments["job_no"],
-            "status": "queued",
-            "job_type": "training",
-            "gpu_num": 2,
-            "customer_id": 7,
-        }
+        if name == "get_job_status":
+            return {
+                "job_no": arguments["job_no"],
+                "status": "queued",
+                "job_type": "training",
+                "gpu_num": 2,
+                "customer_id": 7,
+                "pool_id": 2,
+            }
+        if name == "get_pool_status":
+            return {
+                "pools": [
+                    {
+                        "pool_id": 2,
+                        "pool_code": "GPU-A",
+                        "available_gpu": 0,
+                        "used_gpu": 8,
+                        "total_gpu": 8,
+                    }
+                ]
+            }
+        if name == "create_action_proposal":
+            assert extra_headers == {
+                "X-Agent-Scope": "job",
+                "X-Trace-ID": "trace-test",
+            }
+            return {
+                "id": 9,
+                "action_no": "ACT20261108TEST0001",
+                "action_type": "job_priority",
+                "status": "pending_confirmation",
+                "summary": "把排队任务调整为高优先级",
+                "target_ref": arguments["target_ref"],
+            }
+        raise AssertionError(name)
 
 
 class ScriptedToolModel:
     def __init__(self) -> None:
         self.round = 0
-        self.saw_queued_result = False
+        self.saw_pool_result = False
 
     async def chat_with_tools(self, messages, tools):
         self.round += 1
@@ -86,8 +117,8 @@ class ScriptedToolModel:
                 ],
             )
         if self.round == 2:
-            self.saw_queued_result = any(
-                message.get("role") == "tool" and "queued" in str(message.get("content"))
+            self.saw_pool_result = any(
+                message.get("role") == "tool" and "available_gpu" in str(message.get("content"))
                 for message in messages
             )
             return LlmToolReply(
@@ -95,13 +126,45 @@ class ScriptedToolModel:
                 tool_calls=[
                     LlmToolCall(
                         id="call-2",
+                        name="get_pool_status",
+                        arguments={"pool_id": 2},
+                    )
+                ],
+            )
+        if self.round == 3:
+            self.saw_pool_result = any(
+                message.get("role") == "tool" and "available_gpu" in str(message.get("content"))
+                for message in messages
+            )
+            return LlmToolReply(
+                content="",
+                tool_calls=[
+                    LlmToolCall(
+                        id="call-3",
                         name="search_knowledge",
-                        arguments={"query": "排队中的任务取消与预付退款规则"},
+                        arguments={"query": "排队任务调整调度优先级规则"},
+                    )
+                ],
+            )
+        if self.round == 4:
+            return LlmToolReply(
+                content="",
+                tool_calls=[
+                    LlmToolCall(
+                        id="call-4",
+                        name="create_action_proposal",
+                        arguments={
+                            "action_type": "job_priority",
+                            "target_ref": "JOB20261108000001",
+                            "summary": "把排队任务调整为高优先级",
+                            "reason": "资源池无余量，用户要求优先调度 [1]",
+                            "payload": {"priority": 3},
+                        },
                     )
                 ],
             )
         return LlmToolReply(
-            content="任务仍在排队，可以取消；预付金额按规则退回 [1]。",
+            content="已创建处置单 ACT20261108TEST0001，等待确认后调整优先级 [1]。",
             tool_calls=[],
         )
 
@@ -138,10 +201,10 @@ class EndlessToolModel:
         )
 
 
-def context() -> RunContext:
+def context(role: str = "admin") -> RunContext:
     return RunContext(
         user_id=7,
-        role="customer",
+        role=role,
         access_token="secret-token",
         trace_id="trace-test",
         top_k=5,
@@ -149,30 +212,33 @@ def context() -> RunContext:
 
 
 @pytest.mark.asyncio
-async def test_react_uses_previous_tool_result_for_next_query() -> None:
+async def test_react_uses_previous_results_and_proposes_real_action() -> None:
     budget = RunBudget(max_tool_calls=5, max_replans=1)
     sink = MemorySink()
     mcp = FakeMcp()
-    kb = FakeKb()
     gateway = ToolGateway(
-        kb=kb,
+        kb=FakeKb(),
         context=context(),
         budget=budget,
         sink=sink,
-        scope="service",
+        scope="job",
         mcp_client=mcp,
     )
     model = ScriptedToolModel()
     engine = ReActEngine(model=model, gateway=gateway, budget=budget)
 
-    result = await engine.run(system_prompt="system", question="任务能取消吗？")
+    result = await engine.run(system_prompt="system", question="任务排队，帮我调整优先级")
 
     assert result.status == "succeeded"
-    assert model.saw_queued_result is True
-    assert budget.tool_calls == 2
-    assert mcp.calls[0][1]["job_no"] == "JOB20261108000001"
-    assert "排队" in kb.queries[0]
-    assert result.citations[0]["document_name"] == "05_任务调度与作业生命周期.md"
+    assert model.saw_pool_result is True
+    assert budget.tool_calls == 4
+    assert [name for name, _ in mcp.calls] == [
+        "get_job_status",
+        "get_pool_status",
+        "create_action_proposal",
+    ]
+    assert mcp.calls[-1][1]["target_ref"] == "JOB20261108000001"
+    assert "ACT20261108TEST0001" in result.answer
     assert not any("secret-token" in str(item) for item in sink.events)
 
 
@@ -182,10 +248,10 @@ async def test_missing_required_argument_is_recorded_and_agent_asks() -> None:
     sink = MemorySink()
     gateway = ToolGateway(
         kb=FakeKb(),
-        context=context(),
+        context=context("customer"),
         budget=budget,
         sink=sink,
-        scope="service",
+        scope="job",
         mcp_client=FakeMcp(),
     )
     engine = ReActEngine(model=MissingArgModel(), gateway=gateway, budget=budget)
@@ -207,7 +273,7 @@ async def test_tool_budget_stops_at_five_calls() -> None:
         context=context(),
         budget=budget,
         sink=MemorySink(),
-        scope="service",
+        scope="job",
         mcp_client=FakeMcp(),
     )
     engine = ReActEngine(model=EndlessToolModel(), gateway=gateway, budget=budget)
@@ -219,52 +285,61 @@ async def test_tool_budget_stops_at_five_calls() -> None:
     assert budget.tool_calls == 5
 
 
-class FakeReportGateway:
-    allowlist = frozenset(
-        {
-            "get_billing_summary",
-            "get_job_type_breakdown",
-            "get_alert_summary",
-            "search_knowledge",
-            "run_dify_report_workflow",
-        }
-    )
+class FakeAlertGateway:
+    allowlist = TOOL_ALLOWLISTS["alert"]
 
     def __init__(self, budget: RunBudget) -> None:
-        self.calls: list[str] = []
+        self.calls: list[tuple[str, dict[str, Any]]] = []
         self.budget = budget
 
-    async def execute(self, name: str, arguments: dict[str, object]) -> ToolObservation:
+    async def execute(self, name: str, arguments: dict[str, Any]) -> ToolObservation:
         self.budget.consume_tool()
-        self.calls.append(name)
-        data = {
-            "get_billing_summary": {
-                "month": arguments.get("month"),
-                "total_amount": 128000,
-                "order_count": 32,
-            },
-            "get_job_type_breakdown": {
-                "month": arguments.get("month"),
-                "total": 20,
-                "items": [{"job_type": "training", "count": 20, "ratio": 1.0}],
-            },
-            "get_alert_summary": {
-                "month": arguments.get("month"),
-                "total": 3,
-                "open_count": 1,
-            },
-            "search_knowledge": {"context": "月报按订单创建日期统计 [1]"},
-            "run_dify_report_workflow": {"report": "Dify 已生成报告"},
-        }[name]
+        self.calls.append((name, arguments))
+        if name == "list_alert_reports":
+            data = {
+                "count": 1,
+                "items": [
+                    {
+                        "report_id": 12,
+                        "job_no": "JOB20261108000001",
+                        "content": "训练任务反复中断",
+                        "status": "pending",
+                    }
+                ],
+            }
+        elif name == "get_device":
+            data = {
+                "device_id": 6,
+                "device_code": "GPU-A01",
+                "status": "fault",
+            }
+        elif name == "get_job_status":
+            data = {
+                "job_no": arguments["job_no"],
+                "status": "failed",
+                "pool_id": 3,
+            }
+        elif name == "search_knowledge":
+            data = {"context": "报障转告警必须核实设备与故障现象 [1]"}
+        elif name == "create_action_proposal":
+            data = {
+                "id": 10,
+                "action_no": "ACT20261108ALERT001",
+                "action_type": "alert_report_triage",
+                "status": "pending_confirmation",
+                "summary": "将报障 12 转为正式告警",
+            }
+        else:
+            raise AssertionError(name)
         citations = (
-            [{"ref_no": 1, "chunk_id": "c1", "document_id": 6, "document_name": "06_计费.md"}]
+            [{"ref_no": 1, "chunk_id": "c1", "document_id": 7, "document_name": "07_告警.md"}]
             if name == "search_knowledge"
             else []
         )
         return ToolObservation(tool_name=name, data=data, citations=citations)
 
 
-class ScriptedReportModel:
+class ScriptedAlertModel:
     def __init__(self) -> None:
         self.json_round = 0
 
@@ -274,77 +349,78 @@ class ScriptedReportModel:
             return {
                 "plan": [
                     {
-                        "tool": "get_billing_summary",
-                        "arguments": {"month": "2026-10"},
-                        "purpose": "收入",
+                        "tool": "list_alert_reports",
+                        "arguments": {"status": "pending", "limit": 5},
+                        "purpose": "定位真实报障",
+                    },
+                    {
+                        "tool": "get_device",
+                        "arguments": {"device_code": "GPU-A01"},
+                        "purpose": "核实故障设备",
+                    },
+                ]
+            }
+        if self.json_round == 2:
+            return {
+                "plan": [
+                    {
+                        "tool": "get_job_status",
+                        "arguments": {"job_no": "JOB20261108000001"},
+                        "purpose": "依据报障真实 job_no 核对任务状态",
                     }
                 ]
             }
         return {
-            "plan": [
-                {
-                    "tool": "get_job_type_breakdown",
-                    "arguments": {"month": "2026-10"},
-                    "purpose": "补查任务结构",
-                },
-                {
-                    "tool": "get_alert_summary",
-                    "arguments": {"month": "2026-10"},
-                    "purpose": "补查告警",
-                },
-                {
-                    "tool": "search_knowledge",
-                    "arguments": {"query": "月度运营报告统计口径"},
-                    "purpose": "补查口径",
-                },
-                {
-                    "tool": "run_dify_report_workflow",
-                    "arguments": {"focus": "运营概况"},
-                    "purpose": "生成叙述",
-                },
-            ]
+            "decision": "propose",
+            "action_type": "alert_report_triage",
+            "target_ref": "12",
+            "summary": "将报障 12 转为正式告警",
+            "reason": "真实工单为待分诊，设备为故障状态，规则要求转告警 [1]",
+            "payload": {
+                "device_id": 6,
+                "alert_type": "offline",
+                "level": "critical",
+                "note": "训练任务反复中断，设备故障",
+            },
+            "answer": "",
         }
 
     async def chat(self, messages):
-        return "## 上月运营报告\n\n收入 128000 元，任务结构已补齐，告警 3 条。"
+        return "已创建处置单 ACT20261108ALERT001，确认后将报障转为正式告警。"
 
 
 @pytest.mark.asyncio
-async def test_langgraph_report_replans_missing_data() -> None:
+async def test_langgraph_alert_closure_inspects_rag_and_proposes_confirmation() -> None:
     budget = RunBudget(max_tool_calls=5, max_replans=1)
-    gateway = FakeReportGateway(budget)
-    agent = ReportAgent(
-        llm=ScriptedReportModel(),
+    gateway = FakeAlertGateway(budget)
+    agent = AlertClosureAgent(
+        llm=ScriptedAlertModel(),
         kb=FakeKb(),
-        context=RunContext(
-            user_id=1,
-            role="admin",
-            access_token="secret",
-            trace_id="trace-report",
-        ),
+        context=context(),
         budget=budget,
         sink=MemorySink(),
         gateway=gateway,
     )
 
-    result = await agent.run("帮我出一份 2026-10 的月度报告")
+    result = await agent.run("处理待分诊报障并核对设备")
 
     assert result.status == "succeeded"
-    assert budget.replans == 1
-    assert gateway.calls == [
-        "get_billing_summary",
-        "get_job_type_breakdown",
-        "get_alert_summary",
+    assert result.stop_reason == "confirmation_required"
+    assert [name for name, _ in gateway.calls] == [
+        "list_alert_reports",
+        "get_device",
         "search_knowledge",
-        "run_dify_report_workflow",
+        "get_job_status",
+        "create_action_proposal",
     ]
-    assert budget.tool_calls == 5
-    assert "上月运营报告" in result.answer
+    assert gateway.calls[-1][1]["target_ref"] == "12"
+    assert gateway.calls[-1][1]["payload"]["device_id"] == 6
+    assert "ACT20261108ALERT001" in result.answer
 
 
 class LowConfidenceRouterModel:
     async def chat_json(self, messages):
-        return {"skill": "billing", "confidence": 0.2, "task": "不确定"}
+        return {"skill": "capacity_action", "confidence": 0.2, "task": "不确定"}
 
 
 @pytest.mark.asyncio
@@ -360,9 +436,36 @@ async def test_router_asks_when_confidence_is_low() -> None:
     result = await agent.run("帮我处理一下")
 
     assert result.status == "succeeded"
-    assert result.route_skill == "billing"
+    assert result.route_skill == "capacity_action"
     assert result.stop_reason == "clarification_required"
-    assert "作业任务" in result.answer
+    assert "容量扩容" in result.answer
+
+
+def test_three_agents_have_expected_architectures_and_business_scope() -> None:
+    assert list(AGENTS) == ["job", "alert", "operations"]
+    assert AGENTS["job"].architecture == "react"
+    assert AGENTS["alert"].architecture == "plan_execute"
+    assert AGENTS["operations"].architecture == "router_skill"
+    assert AGENTS["job"].name == "算力任务处置助手"
+    assert AGENTS["alert"].name == "告警闭环助手"
+    assert AGENTS["operations"].name == "智算云运营协同助手"
+    assert [skill.key for skill in AGENTS["operations"].skills] == [
+        "capacity_action",
+        "reconciliation",
+        "handover",
+    ]
+    assert all("create_action_proposal" in agent.tools for agent in AGENTS.values())
+    assert all("search_knowledge" in agent.tools for agent in AGENTS.values())
+
+
+def test_action_and_mcp_routes_are_exposed() -> None:
+    app = create_app()
+    paths = set(app.openapi()["paths"])
+
+    assert "/api/v1/agent-actions/{action_id}/confirm" in paths
+    assert "/api/v1/agent-actions/{action_id}/reject" in paths
+    assert "/api/v1/agent-tools/action-proposals" in paths
+    assert "/api/v1/agents/{agent_key}/runs" in paths
 
 
 def test_model_api_key_is_encrypted_at_rest() -> None:
@@ -370,15 +473,6 @@ def test_model_api_key_is_encrypted_at_rest() -> None:
 
     assert "sk-test-secret-value" not in cipher
     assert decrypt_api_key(cipher) == "sk-test-secret-value"
-
-
-def test_service_agent_is_compute_diagnostics_not_ecommerce_support() -> None:
-    agent = AGENTS["service"]
-
-    assert agent.name == "算力作业诊断助手"
-    assert "get_pool_status" in TOOL_ALLOWLISTS["service"]
-    assert "get_job_billing" not in TOOL_ALLOWLISTS["service"]
-    assert all("退款" not in question for question in agent.sample_questions)
 
 
 @pytest.mark.asyncio
@@ -395,7 +489,7 @@ async def test_dify_client_serializes_facts_for_start_variable() -> None:
             json={
                 "data": {
                     "status": "succeeded",
-                    "outputs": {"report": "Dify 报告"},
+                    "outputs": {"report": "Dify 交接报告"},
                 }
             },
         )
@@ -407,12 +501,12 @@ async def test_dify_client_serializes_facts_for_start_variable() -> None:
         transport=httpx.MockTransport(handler),
     )
     result = await client.run_monthly_report(
-        facts={"revenue": 100},
-        focus="运营情况",
+        facts={"open_alerts": 3},
+        focus="值班交接",
     )
 
     assert captured["path"] == "/v1/workflows/run"
     inputs = captured["inputs"]
     assert isinstance(inputs["facts_json"], str)
-    assert '"revenue": 100' in inputs["facts_json"]
-    assert result["report"] == "Dify 报告"
+    assert '"open_alerts": 3' in inputs["facts_json"]
+    assert result["report"] == "Dify 交接报告"

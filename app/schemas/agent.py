@@ -92,6 +92,62 @@ class AgentRunPage(AppBaseModel):
     page_size: int
 
 
+AgentActionType = Literal[
+    "job_cancel",
+    "job_priority",
+    "alert_report_reject",
+    "alert_report_triage",
+    "alert_resolve",
+    "capacity_request",
+    "reconciliation_ticket",
+    "shift_handover",
+]
+
+
+class AgentActionProposalIn(AppBaseModel):
+    """模型生成的动作草案；只创建待确认记录，不直接执行业务修改。"""
+
+    action_type: AgentActionType
+    target_ref: str = Field(min_length=1, max_length=128)
+    summary: str = Field(min_length=2, max_length=255)
+    reason: str = Field(min_length=2, max_length=4000)
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentActionConfirmIn(AppBaseModel):
+    action_no: str = Field(min_length=8, max_length=64)
+    confirm: Literal[True] = Field(description="必须显式确认后才执行真实业务动作")
+
+
+class AgentActionRejectIn(AppBaseModel):
+    action_no: str = Field(min_length=8, max_length=64)
+
+
+class AgentActionOut(ORMModel):
+    id: int
+    action_no: str
+    agent_key: str
+    skill_key: str | None = None
+    action_type: str
+    target_type: str
+    target_id: int | None = None
+    target_ref: str
+    summary: str
+    reason: str
+    payload: dict[str, Any]
+    status: str
+    requested_by: int
+    confirmed_by: int | None = None
+    trace_id: str | None = None
+    confirmation_expires_at: datetime
+    confirmed_at: datetime | None = None
+    executed_at: datetime | None = None
+    result: dict[str, Any] | None = None
+    verification: dict[str, Any] | None = None
+    error_message: str | None = None
+    created_at: datetime
+
+
 class ModelServiceCreateIn(AppBaseModel):
     code: str = Field(min_length=2, max_length=64, pattern=r"^[a-z0-9][a-z0-9_-]*$")
     provider_name: str = Field(min_length=2, max_length=64)

@@ -6,9 +6,9 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from app.agents.alert_agent import ALERT_SUMMARY_PROMPT
 from app.agents.catalog import AGENTS
-from app.agents.react_engine import SERVICE_REACT_PROMPT
-from app.agents.report_agent import SUMMARY_PROMPT
+from app.agents.react_engine import JOB_ACTION_PROMPT
 from app.agents.router_agent import ROUTER_BUSINESS_PROMPT
 from app.core.config import settings
 from app.db.uow import UnitOfWork
@@ -29,55 +29,77 @@ from app.services.kb_llm import LlmClient
 from app.services.secret_box import decrypt_api_key, encrypt_api_key
 
 FLOWS: dict[str, list[AgentFlowStep]] = {
-    "service": [
-        AgentFlowStep(key="receive", label="接收问题", description="读取用户任务与上下文"),
+    "job": [
+        AgentFlowStep(key="receive", label="接收任务", description="读取任务问题和用户权限"),
         AgentFlowStep(
             key="react",
             label="模型工具循环",
-            description="模型选择任务查询或知识检索工具，最多 5 次",
+            description="模型依次选择任务、资源池、RAG 和动作提议工具，最多 5 次",
         ),
         AgentFlowStep(
-            key="answer",
-            label="组织答复",
-            description="综合真实任务状态与知识规则",
+            key="confirm",
+            label="人工确认",
+            description="用户确认处置单后才取消任务或调整优先级",
+        ),
+        AgentFlowStep(
+            key="verify",
+            label="执行验证",
+            description="重新查询任务状态并写入审计记录",
         ),
     ],
-    "report": [
-        AgentFlowStep(key="receive", label="接收任务", description="确定报告月份和范围"),
-        AgentFlowStep(key="planner", label="Planner", description="模型生成结构化执行计划"),
-        AgentFlowStep(key="executor", label="Executor", description="逐步调用真实业务工具"),
-        AgentFlowStep(key="validator", label="Validator", description="检查数据缺口和失败"),
-        AgentFlowStep(key="replanner", label="Replanner", description="必要时补查一次"),
-        AgentFlowStep(key="summary", label="汇总报告", description="使用真实事实交付报告"),
+    "alert": [
+        AgentFlowStep(key="plan", label="LangGraph Planner", description="模型选择告警检查路径"),
+        AgentFlowStep(key="inspect", label="Inspect", description="执行真实报障、告警和设备查询"),
+        AgentFlowStep(key="assess", label="Assess", description="结合 RAG 选择闭环动作或追问"),
+        AgentFlowStep(key="propose", label="Propose", description="LangGraph 创建待确认处置单"),
+        AgentFlowStep(
+            key="confirm",
+            label="人工确认",
+            description="确认后执行驳回、分诊或告警闭环",
+        ),
+        AgentFlowStep(key="verify", label="Verify", description="重新查询工单状态验证结果"),
     ],
-    "router": [
-        AgentFlowStep(key="receive", label="接收问题", description="读取用户业务诉求"),
-        AgentFlowStep(key="router", label="意图路由", description="模型选择作业、账单或告警 Skill"),
+    "operations": [
+        AgentFlowStep(key="receive", label="接收目标", description="读取运营人员业务目标"),
+        AgentFlowStep(
+            key="router",
+            label="意图路由",
+            description="模型选择容量扩容、账单对账或值班交接 Skill",
+        ),
         AgentFlowStep(
             key="skill",
             label="Skill 执行",
-            description="进入独立工具白名单和知识范围",
+            description="按独立工具白名单和知识范围查询真实事实",
         ),
-        AgentFlowStep(key="answer", label="组织答复", description="返回 Skill 处理结果"),
+        AgentFlowStep(
+            key="propose",
+            label="生成处置单",
+            description="模型生成可查询的待确认业务处置单",
+        ),
+        AgentFlowStep(
+            key="confirm",
+            label="确认归档",
+            description="用户确认后提交扩容、对账或值班交接单",
+        ),
     ],
 }
 
 
 DEFAULT_AGENT_CONFIGS: dict[str, dict[str, Any]] = {
-    "service": {
-        "name": "算力作业诊断助手",
-        "system_prompt": SERVICE_REACT_PROMPT,
+    "job": {
+        "name": "算力任务处置助手",
+        "system_prompt": JOB_ACTION_PROMPT,
         "temperature": Decimal("0.10"),
         "knowledge_enabled": True,
     },
-    "report": {
-        "name": "月初智算运营报告助手",
-        "system_prompt": SUMMARY_PROMPT,
-        "temperature": Decimal("0.20"),
+    "alert": {
+        "name": "告警闭环助手",
+        "system_prompt": ALERT_SUMMARY_PROMPT,
+        "temperature": Decimal("0.10"),
         "knowledge_enabled": True,
     },
-    "router": {
-        "name": "智算云内部业务服务台",
+    "operations": {
+        "name": "智算云运营协同助手",
         "system_prompt": ROUTER_BUSINESS_PROMPT,
         "temperature": Decimal("0.10"),
         "knowledge_enabled": True,

@@ -10,6 +10,7 @@ from mcp.client import Client
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 
 from app.agents.contracts import ToolExecutionError
+from app.agents.tracing import configure_langsmith
 from app.core.config import settings
 
 
@@ -30,10 +31,19 @@ class McpToolClient:
         self._url = url or settings.mcp_url
 
     @traceable(name="mcp_tool_call", run_type="tool", process_inputs=_trace_inputs)
-    async def call(self, name: str, arguments: dict[str, Any]) -> Any:
+    async def call(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        extra_headers: dict[str, str] | None = None,
+    ) -> Any:
+        configure_langsmith()
         headers = {"Authorization": f"Bearer {self._access_token}"}
         if settings.mcp_shared_key:
             headers["X-MCP-Key"] = settings.mcp_shared_key
+        if extra_headers:
+            headers.update(extra_headers)
         timeout = settings.agent_tool_timeout_seconds
         http_client = create_mcp_http_client(headers=headers)
         try:

@@ -1,4 +1,4 @@
-"""独立 MCP Server：向 Agent 暴露真实只读业务工具。
+"""独立 MCP Server：向 Agent 暴露真实业务工具。
 
 启动：
     uv run python -m mcp_server.main
@@ -18,10 +18,11 @@ from mcp.server.mcpserver import Context, MCPServer
 mcp = MCPServer(
     name="ai-computing-cloud-tools",
     title="智算云业务工具",
-    description="任务状态、账单汇总、任务类型结构和告警统计的真实只读查询。",
-    version="1.0.0",
+    description="任务、资源、账单、告警查询，以及待人工确认的 Agent 处置单。",
+    version="2.0.0",
     instructions=(
-        "所有工具只读。任务状态必须传 job_no；用户身份来自 Authorization header，"
+        "业务查询读取真实数据库；create_action_proposal 只创建待确认处置单，"
+        "不会直接修改任务或告警。用户身份来自 Authorization header，"
         "工具参数不得包含 customer_id 或 user_id。"
     ),
 )
@@ -35,6 +36,9 @@ def _request_identity(ctx: Context[Any, Any]) -> tuple[str, dict[str, str]]:
     if not authorization.lower().startswith("bearer "):
         raise PermissionError("MCP 请求缺少用户 Bearer Token")
     forward_headers = {"Authorization": authorization}
+    for header in ("x-agent-scope", "x-trace-id"):
+        if value := headers.get(header):
+            forward_headers[header] = value
     return authorization, forward_headers
 
 
@@ -49,6 +53,39 @@ async def _backend_get(
     async with httpx.AsyncClient(timeout=settings.agent_tool_timeout_seconds) as client:
         try:
             response = await client.get(url, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"业务后端不可用：{type(exc).__name__}") from exc
+    if response.status_code >= 400:
+        detail = response.text[:300]
+        try:
+            payload = response.json()
+            detail = str(payload.get("message") or detail)
+        except ValueError:
+            pass
+        raise RuntimeError(f"业务工具失败 HTTP {response.status_code}：{detail}")
+    payload = response.json()
+    if not isinstance(payload, dict) or payload.get("code") != 0:
+        raise RuntimeError("业务后端返回了非成功信封")
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise RuntimeError("业务工具结果不是对象")
+    return data
+
+
+async def _backend_post(
+    ctx: Context[Any, Any],
+    path: str,
+    *,
+    body: dict[str, Any],
+    extra_headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    _, headers = _request_identity(ctx)
+    if extra_headers:
+        headers.update(extra_headers)
+    url = f"{settings.mcp_backend_base_url.rstrip('/')}{path}"
+    async with httpx.AsyncClient(timeout=settings.agent_tool_timeout_seconds) as client:
+        try:
+            response = await client.post(url, json=body, headers=headers)
         except httpx.HTTPError as exc:
             raise RuntimeError(f"业务后端不可用：{type(exc).__name__}") from exc
     if response.status_code >= 400:
@@ -115,6 +152,78 @@ async def get_job_type_breakdown(month: str, ctx: Context[Any, Any]) -> dict[str
 async def get_alert_summary(month: str, ctx: Context[Any, Any]) -> dict[str, Any]:
     """查询指定 YYYY-MM 月份的真实告警总数、未闭环数和级别分布。"""
     return await _backend_get(ctx, "/agent-tools/alerts/summary", params={"month": month})
+
+
+@mcp.tool()
+async def list_alert_reports(
+    ctx: Context[Any, Any],
+    status: str | None = None,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """查询真实报障工单；运维处理时通常传 status=pending。"""
+    params: dict[str, Any] = {"limit": limit}
+    if status:
+        params["status"] = status
+    return await _backend_get(ctx, "/agent-tools/alert-reports", params=params)
+
+
+@mcp.tool()
+async def list_alerts(
+    ctx: Context[Any, Any],
+    status: str | None = None,
+    level: str | None = None,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """查询真实设备告警列表，可按 open/resolved 和级别过滤。"""
+    params: dict[str, Any] = {"limit": limit}
+    if status:
+        params["status"] = status
+    if level:
+        params["level"] = level
+    return await _backend_get(ctx, "/agent-tools/alerts", params=params)
+
+
+@mcp.tool()
+async def get_alert(alert_id: int, ctx: Context[Any, Any]) -> dict[str, Any]:
+    """按告警 ID 查询真实告警，闭环前必须核对当前状态。"""
+    return await _backend_get(
+        ctx,
+        "/agent-tools/alerts/detail",
+        params={"alert_id": alert_id},
+    )
+
+
+@mcp.tool()
+async def get_device(device_code: str, ctx: Context[Any, Any]) -> dict[str, Any]:
+    """按设备编码查询内部设备 ID、类型和运行状态，供报障分诊使用。"""
+    return await _backend_get(
+        ctx,
+        "/agent-tools/devices/detail",
+        params={"device_code": device_code},
+    )
+
+
+@mcp.tool()
+async def create_action_proposal(
+    action_type: str,
+    target_ref: str,
+    summary: str,
+    reason: str,
+    payload: dict[str, Any],
+    ctx: Context[Any, Any],
+) -> dict[str, Any]:
+    """创建待人工确认的业务处置单。此工具不会直接修改任务或告警。"""
+    return await _backend_post(
+        ctx,
+        "/agent-tools/action-proposals",
+        body={
+            "action_type": action_type,
+            "target_ref": target_ref,
+            "summary": summary,
+            "reason": reason,
+            "payload": payload,
+        },
+    )
 
 
 def main() -> None:

@@ -16,11 +16,16 @@ def configure_langsmith() -> None:
     """
     if not settings.langsmith_tracing:
         os.environ["LANGSMITH_TRACING"] = "false"
+        os.environ["LANGCHAIN_TRACING_V2"] = "false"
         return
     os.environ["LANGSMITH_TRACING"] = "true"
+    os.environ["LANGCHAIN_TRACING_V2"] = "true"
     os.environ["LANGSMITH_API_KEY"] = settings.langsmith_api_key
+    os.environ["LANGCHAIN_API_KEY"] = settings.langsmith_api_key
     os.environ["LANGSMITH_PROJECT"] = settings.langsmith_project
+    os.environ["LANGCHAIN_PROJECT"] = settings.langsmith_project
     os.environ["LANGSMITH_ENDPOINT"] = settings.langsmith_endpoint
+    os.environ["LANGCHAIN_ENDPOINT"] = settings.langsmith_endpoint
 
 
 def trace_metadata(*, trace_id: str, agent_key: str, user_id: int) -> dict[str, Any]:
@@ -30,3 +35,7 @@ def trace_metadata(*, trace_id: str, agent_key: str, user_id: int) -> dict[str, 
         "agent_key": agent_key,
         "user_key": f"user-{user_id}",
     }
+
+
+# @traceable 在导入期包装函数；环境变量必须在装饰发生前写入，不能等第一次请求。
+configure_langsmith()

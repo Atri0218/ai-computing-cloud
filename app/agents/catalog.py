@@ -6,79 +6,79 @@ from app.agents.tool_specs import TOOL_ALLOWLISTS, TOOL_SPECS
 from app.schemas.agent import AgentInfo, AgentSkillInfo
 
 AGENTS: dict[str, AgentInfo] = {
-    "service": AgentInfo(
-        key="service",
-        name="算力作业诊断助手",
+    "job": AgentInfo(
+        key="job",
+        name="算力任务处置助手",
         architecture="react",
         description=(
-            "诊断算力作业排队、运行异常和失败原因；先查任务状态，再查所属资源池余量，"
-            "最后检索调度与故障处置规则。"
+            "诊断算力任务排队、运行异常和失败原因；查询任务、资源池和调度规则后，"
+            "生成取消任务或调整排队优先级的待确认处置单，确认后执行并验证。"
         ),
         roles=["admin", "operator", "scheduler", "customer"],
-        tools=sorted(TOOL_ALLOWLISTS["service"]),
+        tools=sorted(TOOL_ALLOWLISTS["job"]),
         sample_questions=[
             "我的 GPU 训练任务 JOB20261108000001 为什么一直排队？",
-            "JOB20261108000001 运行失败，应该检查资源池还是作业配置？",
-            "帮我诊断 JOB20261108000001 当前运行状态和资源余量。",
+            "查一下 JOB20261108000001 的资源池余量，如果排队不合理就取消任务",
+            "JOB20261108000001 一直排队，帮我评估是否需要调整调度优先级",
         ],
     ),
-    "report": AgentInfo(
-        key="report",
-        name="月初智算运营报告助手",
+    "alert": AgentInfo(
+        key="alert",
+        name="告警闭环助手",
         architecture="plan_execute",
         description=(
-            "LangGraph Planner 拆解智算中心月报：账单收入、训练/推理/数据任务结构、"
-            "设备告警和经营建议；数据缺口时再规划补查。"
+            "使用 LangGraph 对真实报障和告警执行检查、规则检索、分诊决策和闭环提议；"
+            "人工确认后驳回报障、转正式告警或关闭告警，并重新查询验证。"
         ),
         roles=["admin", "operator"],
-        tools=sorted(TOOL_ALLOWLISTS["report"]),
+        tools=sorted(TOOL_ALLOWLISTS["alert"]),
         sample_questions=[
-            "帮我出一份上个月智算中心运营报告",
-            "汇总 2026-10 的算力收入、任务类型占比和严重告警",
+            "查看待分诊报障，结合告警处置规则告诉我应该驳回还是转告警",
+            "有哪些未闭环严重告警？核对真实记录后给出处置方案",
         ],
     ),
-    "router": AgentInfo(
-        key="router",
-        name="智算云内部业务服务台",
+    "operations": AgentInfo(
+        key="operations",
+        name="智算云运营协同助手",
         architecture="router_skill",
         description=(
-            "面向平台员工，先判断是查算力任务、账单结算还是设备告警，再路由到对应 Skill。"
-            "每个 Skill 有独立工具、提示词和知识范围。"
+            "面向运营人员，先判断是容量扩容、账单对账还是值班交接，再进入独立 Skill；"
+            "每个 Skill 使用自己的工具和知识库，创建可查询的待确认处置单。"
         ),
-        roles=["admin", "operator", "scheduler", "customer"],
+        roles=["admin", "operator"],
         tools=sorted(
             set().union(
-                TOOL_ALLOWLISTS["job_ops"],
-                TOOL_ALLOWLISTS["billing"],
-                TOOL_ALLOWLISTS["alert_ops"],
+                TOOL_ALLOWLISTS["capacity_action"],
+                TOOL_ALLOWLISTS["reconciliation"],
+                TOOL_ALLOWLISTS["handover"],
             )
         ),
         sample_questions=[
-            "JOB20261108000001 排队这么久是什么原因？",
-            "算力账单多久结算一次？",
-            "现在有哪些严重设备告警？",
+            "资源池 1 余量不足，帮我评估并创建扩容申请",
+            "JOB20261108000001 的账单可能有问题，帮我创建对账异常单",
+            "汇总当前未闭环告警和待分诊报障，生成值班交接单",
         ],
         skills=[
             AgentSkillInfo(
-                key="job_ops",
-                name="算力作业诊断 Skill",
-                description="任务状态、调度队列、资源池余量和作业生命周期",
-                tools=sorted(TOOL_ALLOWLISTS["job_ops"]),
-                knowledge_scope="04_设备与资源池、05_任务调度",
+                key="capacity_action",
+                name="容量扩容 Skill",
+                description="资源池余量评估、扩容规则检索和扩容申请处置单",
+                tools=sorted(TOOL_ALLOWLISTS["capacity_action"]),
+                knowledge_scope="04_设备与资源池、05_任务调度、08_能效看板",
             ),
             AgentSkillInfo(
-                key="billing",
-                name="账单服务 Skill",
-                description="算力订单、账单、钱包、预付和结算规则",
-                tools=sorted(TOOL_ALLOWLISTS["billing"]),
+                key="reconciliation",
+                name="账单对账 Skill",
+                description="任务与订单核对、计费规则检索和对账异常单",
+                tools=sorted(TOOL_ALLOWLISTS["reconciliation"]),
                 knowledge_scope="06_计费套餐与钱包结算",
             ),
             AgentSkillInfo(
-                key="alert_ops",
-                name="告警分诊 Skill",
-                description="设备过温、负载、宕机、网络告警与报障处置",
-                tools=sorted(TOOL_ALLOWLISTS["alert_ops"]),
-                knowledge_scope="07_告警分诊、08_能效看板",
+                key="handover",
+                name="值班交接 Skill",
+                description="未闭环告警、待分诊报障汇总和值班交接单",
+                tools=sorted(TOOL_ALLOWLISTS["handover"]),
+                knowledge_scope="05_任务调度、07_告警分诊、08_能效看板",
             ),
         ],
     ),

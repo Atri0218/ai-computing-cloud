@@ -9,6 +9,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.v1.endpoints import (
+    agent_actions,
     agent_platform,
     agent_tools,
     agents,
@@ -46,4 +47,5 @@ api_v1_router.include_router(kb.router)
 api_v1_router.include_router(chat.router)
 api_v1_router.include_router(agent_tools.router)
 api_v1_router.include_router(agents.router)
+api_v1_router.include_router(agent_actions.router)
 api_v1_router.include_router(agent_platform.router)

@@ -1076,3 +1076,227 @@ def test_statement_total_shares_list_conditions(client: TestClient, admin: dict[
 
     both, _ = _aggregate_and_rows({"status": "paid", "keyword": username})
     assert both >= amounts["paid"]
+
+
+def test_agent_action_confirmation_changes_real_business_records(
+    client: TestClient, admin: dict[str, str]
+) -> None:
+    """处置单只有二次确认后才执行，并用重新查询的真实结果完成验证。"""
+    customer_id = payload_of(client.get(f"{_PREFIX}/users/customer-options", headers=admin))[0][
+        "id"
+    ]
+    fund_wallet(client, admin, customer_id)
+    pool = payload_of(
+        client.post(
+            f"{_PREFIX}/pools",
+            json={
+                "pool_code": code("agentpool"),
+                "pool_name": "Agent 处置测试池",
+                "pool_type": "gpu",
+                "total_gpu": 4,
+            },
+            headers=admin,
+        )
+    )
+    job = payload_of(
+        client.post(
+            f"{_PREFIX}/jobs",
+            json={
+                "pool_id": pool["id"],
+                "job_type": "training",
+                "customer_id": customer_id,
+                "gpu_num": 1,
+                "time_limit_minutes": 30,
+            },
+            headers=admin,
+        )
+    )
+    proposal = payload_of(
+        client.post(
+            f"{_PREFIX}/agent-tools/action-proposals",
+            json={
+                "action_type": "job_cancel",
+                "target_ref": job["job_no"],
+                "summary": "取消测试任务",
+                "reason": "集成测试验证人工确认后的真实任务处置",
+                "payload": {},
+            },
+            headers={**admin, "X-Agent-Scope": "job", "X-Trace-ID": code("trace")},
+        )
+    )
+    assert proposal["status"] == "pending_confirmation"
+    assert payload_of(client.get(f"{_PREFIX}/jobs/{job['id']}", headers=admin))["status"] == (
+        "running"
+    )
+
+    confirmed = payload_of(
+        client.post(
+            f"{_PREFIX}/agent-actions/{proposal['id']}/confirm",
+            json={"action_no": proposal["action_no"], "confirm": True},
+            headers=admin,
+        )
+    )
+    assert confirmed["status"] == "succeeded"
+    assert confirmed["verification"]["verified"] is True
+    assert payload_of(client.get(f"{_PREFIX}/jobs/{job['id']}", headers=admin))["status"] == (
+        "canceled"
+    )
+    after_pool = payload_of(client.get(f"{_PREFIX}/pools/{pool['id']}", headers=admin))
+    assert after_pool["used_gpu"] == 0
+
+
+def test_agent_capacity_and_alert_report_actions_create_real_documents(
+    client: TestClient, admin: dict[str, str]
+) -> None:
+    customer_id = payload_of(client.get(f"{_PREFIX}/users/customer-options", headers=admin))[0][
+        "id"
+    ]
+    fund_wallet(client, admin, customer_id)
+    pool = payload_of(
+        client.post(
+            f"{_PREFIX}/pools",
+            json={
+                "pool_code": code("agentdoc"),
+                "pool_name": "Agent 单据测试池",
+                "pool_type": "gpu",
+                "total_gpu": 2,
+            },
+            headers=admin,
+        )
+    )
+    job = payload_of(
+        client.post(
+            f"{_PREFIX}/jobs",
+            json={
+                "pool_id": pool["id"],
+                "job_type": "inference",
+                "customer_id": customer_id,
+                "gpu_num": 1,
+                "time_limit_minutes": 30,
+            },
+            headers=admin,
+        )
+    )
+
+    capacity = payload_of(
+        client.post(
+            f"{_PREFIX}/agent-tools/action-proposals",
+            json={
+                "action_type": "capacity_request",
+                "target_ref": str(pool["id"]),
+                "summary": "申请扩容 4 张 GPU",
+                "reason": "资源池余量不足，依据扩容规则创建申请",
+                "payload": {"requested_gpu": 4},
+            },
+            headers={**admin, "X-Agent-Scope": "capacity_action"},
+        )
+    )
+    capacity_result = payload_of(
+        client.post(
+            f"{_PREFIX}/agent-actions/{capacity['id']}/confirm",
+            json={"action_no": capacity["action_no"], "confirm": True},
+            headers=admin,
+        )
+    )
+    assert capacity_result["status"] == "submitted"
+    assert capacity_result["result"]["document_type"] == "容量扩容申请"
+    assert capacity_result["verification"]["status"] == "submitted"
+    assert payload_of(client.get(f"{_PREFIX}/pools/{pool['id']}", headers=admin))["total_gpu"] == 2
+
+    report = payload_of(
+        client.post(
+            f"{_PREFIX}/alert-reports",
+            json={"job_id": job["id"], "content": "集成测试报障现象"},
+            headers=admin,
+        )
+    )
+    rejection = payload_of(
+        client.post(
+            f"{_PREFIX}/agent-tools/action-proposals",
+            json={
+                "action_type": "alert_report_reject",
+                "target_ref": str(report["id"]),
+                "summary": "驳回测试报障",
+                "reason": "报障信息不足以证明设备故障",
+                "payload": {"reason": "请补充设备编码和故障时间"},
+            },
+            headers={**admin, "X-Agent-Scope": "alert"},
+        )
+    )
+    rejected = payload_of(
+        client.post(
+            f"{_PREFIX}/agent-actions/{rejection['id']}/confirm",
+            json={"action_no": rejection["action_no"], "confirm": True},
+            headers=admin,
+        )
+    )
+    assert rejected["status"] == "succeeded"
+    report_after = payload_of(
+        client.get(
+            f"{_PREFIX}/alert-reports",
+            params={"job_id": job["id"]},
+            headers=admin,
+        )
+    )["items"][0]
+    assert report_after["status"] == "rejected"
+
+
+def test_agent_action_cannot_target_another_customers_job(
+    client: TestClient, admin: dict[str, str]
+) -> None:
+    owner_id = payload_of(client.get(f"{_PREFIX}/users/customer-options", headers=admin))[0]["id"]
+    fund_wallet(client, admin, owner_id)
+    pool = payload_of(
+        client.post(
+            f"{_PREFIX}/pools",
+            json={
+                "pool_code": code("agentacl"),
+                "pool_name": "Agent 权限测试池",
+                "pool_type": "gpu",
+                "total_gpu": 2,
+            },
+            headers=admin,
+        )
+    )
+    job = payload_of(
+        client.post(
+            f"{_PREFIX}/jobs",
+            json={
+                "pool_id": pool["id"],
+                "job_type": "training",
+                "customer_id": owner_id,
+                "gpu_num": 1,
+                "time_limit_minutes": 30,
+            },
+            headers=admin,
+        )
+    )
+    registered = client.post(
+        f"{_PREFIX}/auth/register",
+        json={
+            "username": code("otheragent"),
+            "password": "ITest#Agent-2026",
+            "confirm_password": "ITest#Agent-2026",
+            "real_name": "其他客户",
+        },
+    )
+    other_headers = {
+        "Authorization": f"Bearer {registered.json()['data']['access_token']}",
+        "X-Agent-Scope": "job",
+    }
+    denied = client.post(
+        f"{_PREFIX}/agent-tools/action-proposals",
+        json={
+            "action_type": "job_cancel",
+            "target_ref": job["job_no"],
+            "summary": "越权取消",
+            "reason": "验证数据作用域",
+            "payload": {},
+        },
+        headers=other_headers,
+    )
+    assert denied.status_code == 404
+    assert denied.json()["code"] == 10004
+    assert payload_of(client.get(f"{_PREFIX}/jobs/{job['id']}", headers=admin))["status"] == (
+        "running"
+    )

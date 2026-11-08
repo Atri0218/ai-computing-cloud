@@ -6,11 +6,12 @@ from datetime import datetime
 from typing import Any
 
 from langsmith import traceable
+from langsmith.run_helpers import get_current_run_tree
 
+from app.agents.alert_agent import AlertClosureAgent
 from app.agents.catalog import AGENTS, available_agents
 from app.agents.contracts import RunBudget, RunContext
 from app.agents.recorder import DatabaseStepSink, finish_run
-from app.agents.report_agent import ReportAgent
 from app.agents.router_agent import RouterAgent
 from app.agents.service_agent import ServiceAgent
 from app.agents.tracing import configure_langsmith
@@ -102,7 +103,7 @@ class AgentService:
                 llm = self._llm_override
                 system_prompt = None
                 knowledge_enabled = True
-            if agent_key == "service":
+            if agent_key == "job":
                 executor = ServiceAgent(
                     llm=llm,
                     kb=self._kb,
@@ -113,8 +114,8 @@ class AgentService:
                     knowledge_enabled=knowledge_enabled,
                 )
                 result = await executor.run(payload.question)
-            elif agent_key == "report":
-                executor = ReportAgent(
+            elif agent_key == "alert":
+                executor = AlertClosureAgent(
                     llm=llm,
                     kb=self._kb,
                     context=context,
@@ -124,7 +125,7 @@ class AgentService:
                     knowledge_enabled=knowledge_enabled,
                 )
                 result = await executor.run(payload.question)
-            elif agent_key == "router":
+            elif agent_key == "operations":
                 executor = RouterAgent(
                     llm=llm,
                     kb=self._kb,
@@ -154,6 +155,10 @@ class AgentService:
 
         run.tool_call_count = budget.tool_calls
         run.replan_count = budget.replans
+        if settings.langsmith_tracing:
+            current_trace = get_current_run_tree()
+            if current_trace is not None:
+                run.trace_id = str(current_trace.trace_id)
         await finish_run(
             self._uow,
             run,

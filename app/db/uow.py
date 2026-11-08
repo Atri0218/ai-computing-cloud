@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.repositories.agent_action import AgentActionRepository
 from app.repositories.agent_config import AgentConfigRepository
 from app.repositories.agent_run import AgentRunRepository
 from app.repositories.agent_step import AgentStepRepository
@@ -66,6 +67,7 @@ class UnitOfWork:
         self.chat_messages = ChatMessageRepository(session)
         self.agent_runs = AgentRunRepository(session)
         self.agent_steps = AgentStepRepository(session)
+        self.agent_actions = AgentActionRepository(session)
         self.agent_configs = AgentConfigRepository(session)
         self.model_services = ModelServiceRepository(session)
 

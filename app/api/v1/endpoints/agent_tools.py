@@ -1,17 +1,24 @@
-"""MCP Server 使用的只读业务工具后端接口。
+"""MCP Server 使用的业务工具后端接口。
 
 这些接口不直接展示给前端。MCP Server 携带终端用户的 Bearer Token 调用它们，因此
 RBAC 与 ``customer_scope`` 仍然生效；MCP 工具参数里没有可伪造的 customer_id。
+``action-proposals`` 只创建待确认处置单，真实写操作必须另行调用确认接口。
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query
 
-from app.api.deps import AgentToolServiceDep, CurrentUser, require_permissions
+from app.api.deps import (
+    AgentActionServiceDep,
+    AgentToolServiceDep,
+    CurrentUser,
+    require_permissions,
+)
 from app.core.response import UnifiedApiRoute
+from app.schemas.agent import AgentActionOut, AgentActionProposalIn
 
 router = APIRouter(
     prefix="/agent-tools",
@@ -77,3 +84,58 @@ async def alert_summary(
     month: str = Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
 ) -> dict[str, Any]:
     return await service.alert_summary(user, month)
+
+
+@router.get("/alert-reports", summary="查询真实报障工单（MCP）")
+async def alert_reports(
+    service: AgentToolServiceDep,
+    user: CurrentUser,
+    status: str | None = Query(default=None, pattern=r"^(pending|triaged|rejected)$"),
+    limit: int = Query(default=10, ge=1, le=20),
+) -> dict[str, Any]:
+    return await service.alert_reports(user, status=status, limit=limit)
+
+
+@router.get("/alerts", summary="查询真实告警列表（MCP）")
+async def alerts(
+    service: AgentToolServiceDep,
+    user: CurrentUser,
+    status: str | None = Query(default=None, pattern=r"^(open|resolved)$"),
+    level: str | None = Query(default=None, pattern=r"^(info|warning|critical)$"),
+    limit: int = Query(default=10, ge=1, le=20),
+) -> dict[str, Any]:
+    return await service.alerts(user, status=status, level=level, limit=limit)
+
+
+@router.get("/alerts/detail", summary="按 ID 查询真实告警（MCP）")
+async def alert_detail(
+    service: AgentToolServiceDep,
+    user: CurrentUser,
+    alert_id: int = Query(ge=1),
+) -> dict[str, Any]:
+    return await service.alert_detail(user, alert_id)
+
+
+@router.get("/devices/detail", summary="按设备编码查询真实设备（MCP）")
+async def device_detail(
+    service: AgentToolServiceDep,
+    user: CurrentUser,
+    device_code: str = Query(min_length=2, max_length=64),
+) -> dict[str, Any]:
+    return await service.device_detail(user, device_code)
+
+
+@router.post("/action-proposals", summary="创建待确认 Agent 处置单（MCP）")
+async def create_action_proposal(
+    payload: AgentActionProposalIn,
+    service: AgentActionServiceDep,
+    user: CurrentUser,
+    agent_scope: str = Header(alias="X-Agent-Scope"),
+    trace_id: str | None = Header(default=None, alias="X-Trace-ID"),
+) -> AgentActionOut:
+    return await service.propose(
+        payload,
+        user=user,
+        scope=agent_scope,
+        trace_id=trace_id,
+    )

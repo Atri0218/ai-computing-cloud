@@ -17,13 +17,43 @@ const selectedKey = ref('')
 const question = ref('')
 const loading = ref(false)
 const result = ref(null)
+const actionLoading = ref(null)
+const actionResults = ref({})
 
 const selected = computed(() => agents.value.find((item) => item.key === selectedKey.value))
+const proposedActions = computed(() =>
+  (result.value?.steps ?? [])
+    .filter((step) => step.tool_name === 'create_action_proposal' && step.result?.action_no)
+    .map((step) => actionResults.value[step.result.id] ?? step.result),
+)
 
 function chooseAgent(agent) {
   selectedKey.value = agent.key
   result.value = null
+  actionResults.value = {}
   question.value = agent.sample_questions?.[0] ?? ''
+}
+
+async function confirmAction(action) {
+  actionLoading.value = action.id
+  try {
+    const updated = await agentApi.confirmAction(action.id, action.action_no)
+    actionResults.value = { ...actionResults.value, [action.id]: updated }
+    ElMessage.success(`${updated.action_no} 已执行并完成结果验证`)
+  } finally {
+    actionLoading.value = null
+  }
+}
+
+async function rejectAction(action) {
+  actionLoading.value = action.id
+  try {
+    const updated = await agentApi.rejectAction(action.id, action.action_no)
+    actionResults.value = { ...actionResults.value, [action.id]: updated }
+    ElMessage.info('已撤销该处置动作，未修改业务数据')
+  } finally {
+    actionLoading.value = null
+  }
 }
 
 async function loadCatalog() {
@@ -143,6 +173,39 @@ onMounted(loadCatalog)
         <MarkdownLite :text="result.final_answer || result.error_message || '没有最终答复'" />
       </div>
 
+      <div v-if="proposedActions.length" class="action-list">
+        <div class="action-list__title">待人工确认的业务动作</div>
+        <article v-for="action in proposedActions" :key="action.id" class="action-card">
+          <div class="action-card__head">
+            <div>
+              <strong>{{ action.summary }}</strong>
+              <p>{{ action.action_no }} · {{ action.action_type }}</p>
+            </div>
+            <el-tag :type="action.status === 'succeeded' ? 'success' : action.status === 'submitted' ? 'primary' : action.status === 'rejected' ? 'info' : 'warning'">
+              {{ action.status }}
+            </el-tag>
+          </div>
+          <p>{{ action.reason }}</p>
+          <pre>{{ pretty(action.payload) }}</pre>
+          <div v-if="action.result" class="action-card__result">
+            <strong>{{ action.result.business_status || action.result.status }}</strong>
+            <pre>{{ pretty(action.result) }}</pre>
+          </div>
+          <div v-if="action.verification" class="action-card__verify">
+            执行后验证：{{ action.verification.verified ? '通过' : '未通过' }}
+            <pre>{{ pretty(action.verification) }}</pre>
+          </div>
+          <div v-if="action.status === 'pending_confirmation'" class="action-card__buttons">
+            <el-button type="primary" :loading="actionLoading === action.id" @click="confirmAction(action)">
+              确认并执行
+            </el-button>
+            <el-button :loading="actionLoading === action.id" @click="rejectAction(action)">
+              撤销
+            </el-button>
+          </div>
+        </article>
+      </div>
+
       <div v-if="result.citations?.length" class="citation-list">
         <span class="citation-list__title">知识库出处</span>
         <el-tag v-for="cite in result.citations" :key="`${cite.chunk_id}-${cite.ref_no}`" effect="plain">
@@ -255,6 +318,55 @@ onMounted(loadCatalog)
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.action-list {
+  display: grid;
+  gap: 12px;
+  margin: 18px 0;
+}
+
+.action-list__title {
+  font-weight: 700;
+}
+
+.action-card {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  background: var(--el-color-warning-light-9);
+  border: 1px solid var(--el-color-warning-light-5);
+  border-radius: 10px;
+}
+
+.action-card__head,
+.action-card__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.action-card__head p {
+  margin: 4px 0 0;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.action-card__result,
+.action-card__verify {
+  padding: 10px;
+  background: var(--el-bg-color);
+  border-radius: 8px;
+}
+
+.action-card pre {
+  max-height: 220px;
+  margin: 6px 0 0;
+  overflow: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
 }
 
 .sample-chip {

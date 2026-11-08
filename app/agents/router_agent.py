@@ -1,4 +1,4 @@
-"""Agent 3：Router + Skill。"""
+"""Agent 3：Router + Skill 智算云运营协同助手。"""
 
 from __future__ import annotations
 
@@ -16,56 +16,67 @@ class JsonDecisionModel(Protocol):
 
 
 SKILLS: dict[str, dict[str, object]] = {
-    "job_ops": {
-        "name": "算力作业诊断",
-        "roles": {"admin", "operator", "scheduler", "customer"},
-        "description": "任务状态、排队原因、资源池余量、失败诊断和作业生命周期。",
+    "capacity_action": {
+        "name": "容量扩容",
+        "roles": {"admin", "operator"},
+        "description": "资源池容量缺口、扩容依据、扩容申请与审批交接。",
         "prompt": (
-            "你是智算云算力作业诊断 Skill。只回答算力任务、调度队列和资源池问题。"
-            "必须先查询真实任务状态，再检索作业规则。没有任务编号时反问。"
-            "不得引用账单或设备告警知识范围。"
+            "你是智算云容量扩容 Skill。先调用 get_pool_status 查询真实资源池，"
+            "再调用 search_knowledge 检索扩容与资源管理规则。缺少 pool_id 或扩容 GPU 数时先追问。"
+            "满足条件后只能调用 create_action_proposal 创建 capacity_request："
+            "target_ref 使用真实 pool_id，payload 必须包含 requested_gpu、available_gpu、"
+            "used_gpu、total_gpu 和 shortage_evidence。"
+            "绝不能修改资源池总量，也不能声称服务器已经上架；处置单只是扩容申请。"
         ),
     },
-    "billing": {
-        "name": "账单服务",
-        "roles": {"admin", "operator", "customer"},
-        "description": "订单、账单、钱包、结算、计费和套餐规则。",
+    "reconciliation": {
+        "name": "账单对账",
+        "roles": {"admin", "operator"},
+        "description": "任务与订单核对、金额疑点、计费口径和对账异常单。",
         "prompt": (
-            "你是智算云账单服务 Skill。只回答算力计费、任务订单、钱包和结算问题。"
-            "实时金额必须查账单工具，规则查账单知识范围；不得引用任务调度或告警知识。"
-            "缺少查询周期时按上下文判断，仍无法确定就反问。"
+            "你是智算云账单对账 Skill。先调用 get_job_status 和 get_job_billing 查询同一任务的"
+            "真实状态与订单，再调用 search_knowledge 检索计费、退款和结算规则。"
+            "缺少任务编号或真实金额差异无法确认时追问。确认存在疑点后只能调用 "
+            "create_action_proposal 创建 reconciliation_ticket：target_ref 使用真实 job_no，"
+            "payload 记录 issue、expected_amount、actual_amount 和 order_nos。"
+            "不得修改订单金额或伪造退款结果。"
         ),
     },
-    "alert_ops": {
-        "name": "告警分诊",
-        "roles": {"admin", "operator", "scheduler"},
-        "description": "设备运行告警、严重级别和报障处置口径。",
+    "handover": {
+        "name": "值班交接",
+        "roles": {"admin", "operator"},
+        "description": "未闭环告警、待分诊报障、交接摘要和待办事项。",
         "prompt": (
-            "你是智算云告警分诊 Skill。只回答设备过温、负载、宕机、网络告警问题。"
-            "实时告警必须查工具，处置建议必须检索对应知识范围。"
-            "不得引用任务调度或账单知识。"
+            "你是智算云值班交接 Skill。工具预算固定为 5 次，请严格按以下五次执行："
+            "①list_alerts 查询未闭环告警；②list_alert_reports 查询待分诊报障；"
+            "③search_knowledge 检索告警分诊与交接规则，且只检索一次；"
+            "④run_dify_report_workflow 生成交接正文；⑤create_handover_proposal 创建交接单。"
+            "不得用不同 query 再次检索知识库，否则会挤掉创建处置单的额度。"
+            "create_handover_proposal 会自动绑定刚生成的完整 Dify 正文，"
+            "你只需提供真实班次、摘要、依据和待办。不得声称告警已处理。"
         ),
     },
 }
 
 
-ROUTER_PROMPT = """你是智算云内部业务路由器。
-根据用户问题，从给定 Skill 中选一个。只输出 JSON：
-{"skill":"job_ops|billing|alert_ops","confidence":0到1,"task":"一句话任务摘要"}
+ROUTER_PROMPT = """你是智算云运营协同路由器。
+根据用户目标，从给定 Skill 中选一个。只输出 JSON：
+{"skill":"capacity_action|reconciliation|handover","confidence":0到1,"task":"一句话任务摘要"}
 规则：
-1. 不得输出 JSON 以外的文字。
-2. 多业务混合时选择用户最需要先解决的主任务。
-3. 无法判断或 confidence 低于 0.55 时仍选择最接近的 Skill，但降低 confidence。
-4. 你不执行工具，也不能声称已经查询。
+1. 不得输出 JSON 以外的文字，不执行工具，不声称已经查询。
+2. 容量不足、申请 GPU/CPU 扩容选择 capacity_action。
+3. 任务金额、订单、退款或结算疑点选择 reconciliation。
+4. 交接班、汇总待办、未闭环告警和待分诊报障选择 handover。
+5. confidence 低于 0.55 时降低置信度，系统会要求用户澄清。
 """
 
-ROUTER_BUSINESS_PROMPT = """面向智算云平台员工处理内部业务问题。
-进入 Skill 后必须使用真实工具查询，再结合该 Skill 的独立知识库回答。
-任务编号、月份或告警级别不足时先追问；不得跨 Skill 使用工具或知识范围。"""
+ROUTER_BUSINESS_PROMPT = """面向智算云运营人员完成真实业务协同。
+进入 Skill 后必须使用真实工具和独立知识库，并以 create_action_proposal 生成待确认处置单。
+不得直接修改业务数据，不得声称处置单已经执行，不得跨 Skill 使用工具或知识范围。"""
 
 
 class RouterAgent:
-    key = "router"
+    key = "operations"
     architecture = "router_skill"
 
     def __init__(
@@ -94,21 +105,22 @@ class RouterAgent:
             key: value for key, value in SKILLS.items() if self._context.role in value["roles"]
         }
         if not available:
-            raise PermissionError("当前角色没有可用的业务 Skill")
+            raise PermissionError("当前角色没有可用的运营协同 Skill")
         catalog = "\n".join(
             f"- {key}: {value['name']}；{value['description']}" for key, value in available.items()
         )
-        messages = [
-            {"role": "system", "content": ROUTER_PROMPT},
-            {
-                "role": "user",
-                "content": (
-                    f"可用 Skill：\n{catalog}\n\n"
-                    f"可选路由提示：{skill_hint or '无'}\n用户问题：{question}"
-                ),
-            },
-        ]
-        decision = await self._llm.chat_json(messages)
+        decision = await self._llm.chat_json(
+            [
+                {"role": "system", "content": ROUTER_PROMPT},
+                {
+                    "role": "user",
+                    "content": (
+                        f"可用 Skill：\n{catalog}\n\n"
+                        f"可选路由提示：{skill_hint or '无'}\n用户目标：{question}"
+                    ),
+                },
+            ]
+        )
         skill = str(decision.get("skill") or "")
         try:
             confidence = float(decision.get("confidence", 0))
@@ -131,8 +143,8 @@ class RouterAgent:
             return AgentExecutionResult(
                 status="succeeded",
                 answer=(
-                    "我还不能确定应该进入哪个业务 Skill。请补充你要处理的是"
-                    "“作业任务”“账单结算”还是“设备告警”。"
+                    "我还不能确定应该进入哪个运营 Skill。请说明是"
+                    "“容量扩容”“账单对账”还是“值班交接”。"
                 ),
                 stop_reason="clarification_required",
                 route_skill=skill,

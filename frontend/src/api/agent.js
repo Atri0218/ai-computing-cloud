@@ -14,4 +14,16 @@ export const agentApi = {
   getRun(id) {
     return http.get(`/agents/runs/${id}`)
   },
+  pendingActions() {
+    return http.get('/agent-actions/pending')
+  },
+  confirmAction(id, actionNo) {
+    return http.post(`/agent-actions/${id}/confirm`, {
+      action_no: actionNo,
+      confirm: true,
+    })
+  },
+  rejectAction(id, actionNo) {
+    return http.post(`/agent-actions/${id}/reject`, { action_no: actionNo })
+  },
 }

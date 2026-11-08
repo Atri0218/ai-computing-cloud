@@ -55,6 +55,7 @@ class ToolGateway:
         self._dify = dify_client or DifyClient()
         self._knowledge_enabled = knowledge_enabled
         self._successful_calls: set[str] = set()
+        self._last_dify_report: str | None = None
 
     @property
     def allowlist(self) -> frozenset[str]:
@@ -134,7 +135,17 @@ class ToolGateway:
 
         try:
             if spec.source == "mcp":
-                data = await self._mcp.call(name, arguments.model_dump())
+                if name == "create_action_proposal":
+                    data = await self._mcp.call(
+                        name,
+                        arguments.model_dump(),
+                        extra_headers={
+                            "X-Agent-Scope": self._scope,
+                            "X-Trace-ID": self._context.trace_id,
+                        },
+                    )
+                else:
+                    data = await self._mcp.call(name, arguments.model_dump())
                 observation = ToolObservation(
                     tool_name=name,
                     data=data if isinstance(data, dict) else {"value": data},
@@ -146,7 +157,55 @@ class ToolGateway:
                     facts=arguments.model_dump()["facts"],
                     focus=arguments.model_dump()["focus"],
                 )
-                observation = ToolObservation(tool_name=name, data=outputs)
+                report = str(outputs.get("report") or "")
+                if "交接" in str(arguments.model_dump()["focus"]):
+                    report = report.replace(
+                        "# 智算云月度运营报告",
+                        "# 智算云值班交接报告",
+                        1,
+                    )
+                self._last_dify_report = report
+                observation = ToolObservation(
+                    tool_name=name,
+                    data={
+                        "report_preview": report[:6000],
+                        "report_chars": len(report),
+                        "note": (
+                            "完整正文已保存在工具网关；下一步调用 "
+                            "create_handover_proposal 创建交接单"
+                        ),
+                    },
+                )
+            elif name == "create_handover_proposal":
+                if not self._last_dify_report:
+                    raise ToolExecutionError(
+                        "dify_report_required",
+                        "没有可绑定的 Dify 交接正文，必须先成功调用 Dify 工作流",
+                    )
+                args = arguments.model_dump()
+                data = await self._mcp.call(
+                    "create_action_proposal",
+                    {
+                        "action_type": "shift_handover",
+                        "target_ref": args["shift"],
+                        "summary": args["summary"],
+                        "reason": args["reason"],
+                        "payload": {
+                            "shift": args["shift"],
+                            "todos": args["todos"],
+                            "content": self._last_dify_report,
+                            "source": "dify_workflow",
+                        },
+                    },
+                    extra_headers={
+                        "X-Agent-Scope": self._scope,
+                        "X-Trace-ID": self._context.trace_id,
+                    },
+                )
+                observation = ToolObservation(
+                    tool_name=name,
+                    data=data if isinstance(data, dict) else {"value": data},
+                )
             else:
                 raise ToolExecutionError("unknown_tool", f"工具 {name} 没有执行器")
         except ToolExecutionError as exc:
@@ -198,6 +257,7 @@ class ToolGateway:
                     "scope": self._scope,
                     "context": "",
                     "note": "该 Skill 的知识范围内没有检索到相关资料",
+                    "instruction": "RAG 已调用一次；不要更换 query 重复检索，按现有事实继续。",
                 },
             )
         references: list[Reference] = []
@@ -230,6 +290,7 @@ class ToolGateway:
                 "query": query,
                 "scope": self._scope,
                 "context": build_context(references),
+                "instruction": "RAG 已调用一次；不要更换 query 重复检索，使用本结果继续下一步。",
             },
             citations=citations,
         )

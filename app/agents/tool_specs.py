@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import Field, field_validator
@@ -29,6 +30,8 @@ class JobStatusArgs(AppBaseModel):
         normalized = value.strip().upper()
         if any(ch.isspace() for ch in normalized):
             raise ValueError("任务编号不能包含空白")
+        if not re.fullmatch(r"JOB[A-Z0-9]{4,60}", normalized):
+            raise ValueError("任务编号必须来自真实 JOB 编号，不能使用步骤占位符")
         return normalized
 
 
@@ -52,6 +55,8 @@ class JobBillingArgs(AppBaseModel):
         normalized = value.strip().upper()
         if any(ch.isspace() for ch in normalized):
             raise ValueError("任务编号不能包含空白")
+        if not re.fullmatch(r"JOB[A-Z0-9]{4,60}", normalized):
+            raise ValueError("任务编号必须来自真实 JOB 编号，不能使用步骤占位符")
         return normalized
 
 
@@ -90,6 +95,70 @@ class PoolStatusArgs(AppBaseModel):
 class DifyReportArgs(AppBaseModel):
     facts: dict[str, object] = Field(description="已经由真实业务工具取得的月报事实")
     focus: str = Field(default="运营概况与异常说明", max_length=200)
+
+
+class ListAlertReportsArgs(AppBaseModel):
+    status: Literal["pending", "triaged", "rejected"] | None = Field(
+        default="pending", description="报障状态；处理待办时传 pending"
+    )
+    limit: int = Field(default=10, ge=1, le=20)
+
+
+class ListAlertsArgs(AppBaseModel):
+    status: Literal["open", "resolved"] | None = Field(default="open")
+    level: Literal["info", "warning", "critical"] | None = None
+    limit: int = Field(default=10, ge=1, le=20)
+
+
+class AlertDetailArgs(AppBaseModel):
+    alert_id: int = Field(ge=1, description="来自真实告警列表的 alert_id")
+
+
+class DeviceDetailArgs(AppBaseModel):
+    device_code: str = Field(min_length=2, max_length=64, description="真实设备编码")
+
+    @field_validator("device_code")
+    @classmethod
+    def _normalize_device_code(cls, value: str) -> str:
+        return value.strip().upper()
+
+
+class ActionProposalArgs(AppBaseModel):
+    action_type: Literal[
+        "job_cancel",
+        "job_priority",
+        "alert_report_reject",
+        "alert_report_triage",
+        "alert_resolve",
+        "capacity_request",
+        "reconciliation_ticket",
+        "shift_handover",
+    ] = Field(description="当前 Skill 允许的动作类型")
+    target_ref: str = Field(
+        min_length=1,
+        max_length=128,
+        description="真实目标编号：任务号、报障 ID、告警 ID、资源池 ID 或交接班次",
+    )
+    summary: str = Field(min_length=2, max_length=255, description="向用户展示的动作摘要")
+    reason: str = Field(
+        min_length=2,
+        max_length=4000,
+        description="依据真实工具结果和 RAG 规则给出的业务理由",
+    )
+    payload: dict[str, object] = Field(
+        default_factory=dict, description="动作所需结构化参数；不得包含用户身份"
+    )
+
+
+class HandoverProposalArgs(AppBaseModel):
+    shift: str = Field(min_length=2, max_length=64, description="交接班次标识")
+    summary: str = Field(min_length=2, max_length=255, description="交接单摘要")
+    reason: str = Field(min_length=2, max_length=2000, description="交接依据")
+    todos: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="下一班待办；内容必须来自真实告警或报障",
+    )
 
 
 TOOL_SPECS: dict[str, ToolSpec] = {
@@ -155,39 +224,126 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         source="local",
         timeout_seconds=settings.dify_timeout_seconds,
     ),
+    "list_alert_reports": ToolSpec(
+        name="list_alert_reports",
+        description="查询真实报障工单列表；分诊前必须使用真实 report_id。",
+        args_model=ListAlertReportsArgs,
+        source="mcp",
+        timeout_seconds=settings.agent_tool_timeout_seconds,
+    ),
+    "list_alerts": ToolSpec(
+        name="list_alerts",
+        description="查询真实设备告警列表；关闭告警前必须核对真实 alert_id 和 open 状态。",
+        args_model=ListAlertsArgs,
+        source="mcp",
+        timeout_seconds=settings.agent_tool_timeout_seconds,
+    ),
+    "get_alert": ToolSpec(
+        name="get_alert",
+        description="按真实告警 ID 查询当前状态、设备、级别和处置人。",
+        args_model=AlertDetailArgs,
+        source="mcp",
+        timeout_seconds=settings.agent_tool_timeout_seconds,
+    ),
+    "get_device": ToolSpec(
+        name="get_device",
+        description="按设备编码查询真实设备 ID，用于报障分诊，不允许猜测设备。",
+        args_model=DeviceDetailArgs,
+        source="mcp",
+        timeout_seconds=settings.agent_tool_timeout_seconds,
+    ),
+    "create_action_proposal": ToolSpec(
+        name="create_action_proposal",
+        description=(
+            "创建待人工确认的业务处置单，不会直接修改任务或告警。"
+            "模型必须先生成真实目标参数并说明依据；用户确认后系统才执行。"
+        ),
+        args_model=ActionProposalArgs,
+        source="mcp",
+        timeout_seconds=settings.agent_tool_timeout_seconds,
+    ),
+    "create_handover_proposal": ToolSpec(
+        name="create_handover_proposal",
+        description=(
+            "使用本次运行中刚刚由 Dify 返回的完整交接正文创建待确认值班交接单。"
+            "模型只生成班次、摘要、依据和待办，不需要复制长正文。"
+        ),
+        args_model=HandoverProposalArgs,
+        source="local",
+        timeout_seconds=settings.agent_tool_timeout_seconds,
+    ),
 }
 
 
 TOOL_ALLOWLISTS: dict[str, frozenset[str]] = {
-    "service": frozenset({"search_knowledge", "get_job_status", "get_pool_status"}),
-    "report": frozenset(
+    "job": frozenset(
         {
             "search_knowledge",
-            "get_billing_summary",
-            "get_job_type_breakdown",
-            "get_alert_summary",
-            "run_dify_report_workflow",
+            "get_job_status",
+            "get_pool_status",
+            "create_action_proposal",
         }
     ),
-    "job_ops": frozenset({"search_knowledge", "get_job_status", "get_pool_status"}),
-    "billing": frozenset(
+    "alert": frozenset(
         {
             "search_knowledge",
-            "get_billing_summary",
+            "list_alert_reports",
+            "list_alerts",
+            "get_alert",
+            "get_device",
+            "get_job_status",
+            "create_action_proposal",
+        }
+    ),
+    "capacity_action": frozenset(
+        {
+            "search_knowledge",
+            "get_pool_status",
+            "create_action_proposal",
+        }
+    ),
+    "reconciliation": frozenset(
+        {
+            "search_knowledge",
+            "get_job_status",
             "get_job_billing",
-            "run_dify_report_workflow",
+            "create_action_proposal",
         }
     ),
-    "alert_ops": frozenset({"search_knowledge", "get_alert_summary"}),
+    "handover": frozenset(
+        {
+            "search_knowledge",
+            "get_alert_summary",
+            "list_alert_reports",
+            "list_alerts",
+            "run_dify_report_workflow",
+            "create_action_proposal",
+            "create_handover_proposal",
+        }
+    ),
 }
 
 
 KNOWLEDGE_SCOPES: dict[str, tuple[str, ...]] = {
-    "service": ("04_", "05_"),
-    "report": ("05_", "06_", "07_", "08_"),
-    "job_ops": ("04_", "05_"),
-    "billing": ("06_",),
-    "alert_ops": ("07_", "08_"),
+    "job": ("04_", "算力设备与资源池", "05_", "任务调度与作业生命周期"),
+    "alert": ("07_", "运行告警与报障分诊", "08_", "绿色能效与运营看板"),
+    "capacity_action": (
+        "04_",
+        "算力设备与资源池",
+        "05_",
+        "任务调度与作业生命周期",
+        "08_",
+        "绿色能效与运营看板",
+    ),
+    "reconciliation": ("06_", "计费套餐与钱包结算"),
+    "handover": (
+        "05_",
+        "任务调度与作业生命周期",
+        "07_",
+        "运行告警与报障分诊",
+        "08_",
+        "绿色能效与运营看板",
+    ),
 }
 
 

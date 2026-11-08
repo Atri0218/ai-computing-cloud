@@ -22,6 +22,7 @@ from app.db.session import get_session
 from app.db.uow import UnitOfWork
 from app.exceptions import NotFoundError, PermissionDeniedError, UnauthorizedError
 from app.models.user import User
+from app.services.agent_actions import AgentActionService
 from app.services.agent_platform import AgentPlatformService
 from app.services.agent_tools import AgentToolService
 from app.services.agents import AgentService
@@ -220,6 +221,10 @@ def get_agent_service(uow: UowDep) -> AgentService:
     return AgentService(uow, kb=KbService(uow))
 
 
+def get_agent_action_service(uow: UowDep) -> AgentActionService:
+    return AgentActionService(uow)
+
+
 def get_agent_platform_service(uow: UowDep) -> AgentPlatformService:
     return AgentPlatformService(uow)
 
@@ -242,4 +247,5 @@ KbEvalLedgerDep = Annotated[KbEvalLedgerService, Depends(get_kb_eval_ledger_serv
 ChatServiceDep = Annotated[ChatService, Depends(get_chat_service)]
 AgentToolServiceDep = Annotated[AgentToolService, Depends(get_agent_tool_service)]
 AgentServiceDep = Annotated[AgentService, Depends(get_agent_service)]
+AgentActionServiceDep = Annotated[AgentActionService, Depends(get_agent_action_service)]
 AgentPlatformServiceDep = Annotated[AgentPlatformService, Depends(get_agent_platform_service)]
