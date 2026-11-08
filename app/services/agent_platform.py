@@ -89,18 +89,21 @@ DEFAULT_AGENT_CONFIGS: dict[str, dict[str, Any]] = {
     "job": {
         "name": "算力任务处置助手",
         "system_prompt": JOB_ACTION_PROMPT,
+        "prompt_version": 2,
         "temperature": Decimal("0.10"),
         "knowledge_enabled": True,
     },
     "alert": {
         "name": "告警闭环助手",
         "system_prompt": ALERT_SUMMARY_PROMPT,
+        "prompt_version": 1,
         "temperature": Decimal("0.10"),
         "knowledge_enabled": True,
     },
     "operations": {
         "name": "智算云运营协同助手",
         "system_prompt": ROUTER_BUSINESS_PROMPT,
+        "prompt_version": 1,
         "temperature": Decimal("0.10"),
         "knowledge_enabled": True,
     },
@@ -319,12 +322,19 @@ class AgentPlatformService:
                         agent_key=agent_key,
                         name=values["name"],
                         system_prompt=values["system_prompt"],
+                        prompt_version=values["prompt_version"],
                         temperature=values["temperature"],
                         knowledge_enabled=values["knowledge_enabled"],
                         enabled=True,
                     )
                 )
                 changed = True
+            else:
+                config = await self._uow.agent_configs.get_by_key(agent_key)
+                if config is not None and config.prompt_version < values["prompt_version"]:
+                    config.system_prompt = values["system_prompt"]
+                    config.prompt_version = values["prompt_version"]
+                    changed = True
         if changed:
             await self._uow.commit()
 

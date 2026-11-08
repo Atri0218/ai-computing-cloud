@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, Boolean, ForeignKey, Numeric, String, Text
+from sqlalchemy import BigInteger, Boolean, ForeignKey, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin
@@ -26,6 +26,13 @@ class AgentConfig(Base, TimestampMixin):
     )
     name: Mapped[str] = mapped_column(String(128), nullable=False, comment="展示名称")
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False, comment="业务系统提示词")
+    prompt_version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default="1",
+        comment="内置提示词版本；升级时用于安全替换过期的默认提示词",
+    )
     temperature: Mapped[Decimal] = mapped_column(
         Numeric(3, 2),
         nullable=False,
