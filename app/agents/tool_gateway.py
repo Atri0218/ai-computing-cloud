@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
@@ -164,6 +165,17 @@ class ToolGateway:
                         "# 智算云值班交接报告",
                         1,
                     )
+                    report = report.replace(
+                        "**收入数据缺失**，**任务类型结构数据缺失**。",
+                        "",
+                    )
+                    for section in ("收入情况", "任务类型结构"):
+                        report = re.sub(
+                            rf"##\s*\d+\.\s*{section}.*?(?=##\s*\d+\.|\Z)",
+                            "",
+                            report,
+                            flags=re.DOTALL,
+                        )
                 self._last_dify_report = report
                 observation = ToolObservation(
                     tool_name=name,
