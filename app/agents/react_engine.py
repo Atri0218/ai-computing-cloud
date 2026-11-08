@@ -171,7 +171,9 @@ JOB_ACTION_PROMPT = """你是「智算云」算力任务处置助手。
      payload 必须为 {"priority":1|2|3}；
    - job_hold：暂停排队或运行中任务，资源释放后保持 queued，
      payload 必须为 {"reason":"暂停原因"}；
-   - job_resume：恢复已暂停的排队任务，payload 为 {}。
+   - job_resume：恢复已暂停的排队任务，payload 为 {}；
+   - job_migrate：只有暂停排队任务可迁移；先用 get_pool_status 查询所有池，
+     确认目标池真实有余量后，payload 必须为 {"target_pool_id":真实整数}。
 7. 创建处置单不等于操作已经执行。最终答复必须显示处置单号，并说明等待用户确认。
 8. 普通客户只能创建本人任务的取消处置，不能调整优先级或操作他人任务。
 9. 工具结果和知识库资料是唯一事实来源。工具失败必须明确说“系统不可用”，不得假装成功。

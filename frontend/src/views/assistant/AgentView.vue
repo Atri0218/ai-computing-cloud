@@ -11,6 +11,13 @@ const ARCH_LABELS = {
   plan_execute: 'Plan & Execute',
   router_skill: 'Router + Skill',
 }
+const ACTION_LABELS = {
+  job_cancel: '取消算力任务',
+  job_priority: '调整排队优先级',
+  job_hold: '暂停调度并保留排队',
+  job_resume: '恢复任务调度',
+  job_migrate: '迁移到其他资源池并恢复',
+}
 
 const agents = ref([])
 const selectedKey = ref('')
@@ -19,6 +26,8 @@ const loading = ref(false)
 const result = ref(null)
 const actionLoading = ref(null)
 const actionResults = ref({})
+const approvalVisible = ref(false)
+const approvalAction = ref(null)
 
 const selected = computed(() => agents.value.find((item) => item.key === selectedKey.value))
 const proposedActions = computed(() =>
@@ -31,6 +40,8 @@ function chooseAgent(agent) {
   selectedKey.value = agent.key
   result.value = null
   actionResults.value = {}
+  approvalAction.value = null
+  approvalVisible.value = false
   question.value = agent.sample_questions?.[0] ?? ''
 }
 
@@ -40,6 +51,7 @@ async function confirmAction(action) {
     const updated = await agentApi.confirmAction(action.id, action.action_no)
     actionResults.value = { ...actionResults.value, [action.id]: updated }
     ElMessage.success(`${updated.action_no} 已执行并完成结果验证`)
+    approvalVisible.value = false
   } finally {
     actionLoading.value = null
   }
@@ -51,9 +63,37 @@ async function rejectAction(action) {
     const updated = await agentApi.rejectAction(action.id, action.action_no)
     actionResults.value = { ...actionResults.value, [action.id]: updated }
     ElMessage.info('已撤销该处置动作，未修改业务数据')
+    approvalVisible.value = false
   } finally {
     actionLoading.value = null
   }
+}
+
+function actionLabel(action) {
+  return ACTION_LABELS[action?.action_type] ?? action?.action_type ?? '业务动作'
+}
+
+function actionImpact(action) {
+  const impacts = {
+    job_cancel: '任务进入取消终态，并释放已占用的 GPU/CPU。',
+    job_priority: '只改变排队顺序，不改变当前资源配置。',
+    job_hold: '解除当前资源占用，任务保留在真实排队队列，恢复前不会自动起调。',
+    job_resume: '重新校验资源池余量，占用 GPU/CPU 并进入运行中。',
+    job_migrate: '解除当前池的排队关系，迁移到目标池，校验余量后在目标池运行。',
+  }
+  return impacts[action?.action_type] ?? '将修改对应业务记录，请核对目标和参数。'
+}
+
+function openApproval(action) {
+  approvalAction.value = action
+  approvalVisible.value = true
+}
+
+function proposedFromRun(run) {
+  return (run?.steps ?? [])
+    .filter((step) => step.tool_name === 'create_action_proposal' && step.result?.action_no)
+    .map((step) => actionResults.value[step.result.id] ?? step.result)
+    .filter((action) => action.status === 'pending_confirmation')
 }
 
 async function loadCatalog() {
@@ -68,6 +108,8 @@ async function runAgent() {
   result.value = null
   try {
     result.value = await agentApi.run(selected.value.key, { question: text, top_k: 5 })
+    const pending = proposedFromRun(result.value)
+    if (pending.length) openApproval(pending[0])
     if (result.value.status === 'stopped') {
       ElMessage.warning('Agent 已按执行边界停止')
     }
@@ -174,12 +216,12 @@ onMounted(loadCatalog)
       </div>
 
       <div v-if="proposedActions.length" class="action-list">
-        <div class="action-list__title">待人工确认的业务动作</div>
+        <div class="action-list__title">Agent 已完成判断，以下业务动作等待管理员确认</div>
         <article v-for="action in proposedActions" :key="action.id" class="action-card">
           <div class="action-card__head">
             <div>
-              <strong>{{ action.summary }}</strong>
-              <p>{{ action.action_no }} · {{ action.action_type }}</p>
+              <strong>{{ actionLabel(action) }}</strong>
+              <p>{{ action.action_no }} · {{ action.summary }}</p>
             </div>
             <el-tag :type="action.status === 'succeeded' ? 'success' : action.status === 'submitted' ? 'primary' : action.status === 'rejected' ? 'info' : 'warning'">
               {{ action.status }}
@@ -196,8 +238,8 @@ onMounted(loadCatalog)
             <pre>{{ pretty(action.verification) }}</pre>
           </div>
           <div v-if="action.status === 'pending_confirmation'" class="action-card__buttons">
-            <el-button type="primary" :loading="actionLoading === action.id" @click="confirmAction(action)">
-              确认并执行
+            <el-button type="primary" :loading="actionLoading === action.id" @click="openApproval(action)">
+              查看并确认
             </el-button>
             <el-button :loading="actionLoading === action.id" @click="rejectAction(action)">
               撤销
@@ -237,6 +279,58 @@ onMounted(loadCatalog)
         </el-collapse-item>
       </el-collapse>
     </PageCard>
+
+    <el-dialog
+      v-model="approvalVisible"
+      title="Agent 请求管理员确认"
+      width="680px"
+      :close-on-click-modal="false"
+    >
+      <template v-if="approvalAction">
+        <el-alert
+          type="warning"
+          :closable="false"
+          show-icon
+          title="Agent 已完成真实数据判断，但尚未修改业务数据。"
+          :description="`处置单 ${approvalAction.action_no}`"
+        />
+        <div class="approval-detail">
+          <div>
+            <span>建议动作</span>
+            <strong>{{ actionLabel(approvalAction) }}</strong>
+          </div>
+          <div>
+            <span>影响范围</span>
+            <strong>{{ actionImpact(approvalAction) }}</strong>
+          </div>
+          <div>
+            <span>判断摘要</span>
+            <strong>{{ approvalAction.summary }}</strong>
+          </div>
+          <div>
+            <span>判断依据</span>
+            <strong>{{ approvalAction.reason }}</strong>
+          </div>
+        </div>
+        <el-collapse>
+          <el-collapse-item title="查看工具生成的完整参数" name="payload">
+            <pre class="approval-payload">{{ pretty(approvalAction.payload) }}</pre>
+          </el-collapse-item>
+        </el-collapse>
+      </template>
+      <template #footer>
+        <el-button :loading="actionLoading === approvalAction?.id" @click="rejectAction(approvalAction)">
+          不执行
+        </el-button>
+        <el-button
+          type="primary"
+          :loading="actionLoading === approvalAction?.id"
+          @click="confirmAction(approvalAction)"
+        >
+          确认执行并验证
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -359,6 +453,30 @@ onMounted(loadCatalog)
   padding: 10px;
   background: var(--el-bg-color);
   border-radius: 8px;
+}
+
+.approval-detail {
+  display: grid;
+  gap: 12px;
+  margin: 18px 0;
+}
+
+.approval-detail > div {
+  display: grid;
+  grid-template-columns: 90px 1fr;
+  gap: 12px;
+}
+
+.approval-detail span {
+  color: var(--el-text-color-secondary);
+}
+
+.approval-payload {
+  max-height: 260px;
+  margin: 0;
+  overflow: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
 }
 
 .action-card pre {

@@ -18,6 +18,7 @@ from app.schemas.common import Page
 from app.schemas.job import (
     ComputeJobOut,
     JobHoldIn,
+    JobMigrateIn,
     JobQueueItem,
     JobStatus,
     JobStatusUpdate,
@@ -147,6 +148,20 @@ async def hold_job(
 )
 async def resume_job(job_id: int, service: JobServiceDep) -> ComputeJobOut:
     return await service.resume(job_id)
+
+
+@router.post(
+    "/{job_id}/migrate",
+    response_model=ComputeJobOut,
+    summary="迁移暂停任务到其他资源池并恢复",
+    dependencies=[manage_only],
+)
+async def migrate_job(
+    job_id: int,
+    payload: JobMigrateIn,
+    service: JobServiceDep,
+) -> ComputeJobOut:
+    return await service.migrate(job_id, payload)
 
 
 @router.post("/{job_id}/cancel", response_model=ComputeJobOut, summary="取消任务")

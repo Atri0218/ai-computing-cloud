@@ -95,6 +95,10 @@ class JobHoldIn(AppBaseModel):
     )
 
 
+class JobMigrateIn(AppBaseModel):
+    target_pool_id: int = Field(ge=1, description="目标资源池 ID，必须存在且有余量")
+
+
 class ComputeJobOut(ORMModel):
     id: int
     job_no: str

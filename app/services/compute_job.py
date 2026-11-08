@@ -19,6 +19,7 @@ from app.schemas.job import (
     FINAL_STATUSES,
     ComputeJobOut,
     JobHoldIn,
+    JobMigrateIn,
     JobQueueItem,
     JobStatusUpdate,
     JobSubmitIn,
@@ -349,6 +350,40 @@ class ComputeJobService:
             raise ConflictError("CPU 余量不足，任务继续暂停排队")
         pool.used_gpu += job.gpu_num
         pool.used_cpu += job.cpu_num
+        job.status = "running"
+        job.queue_hold = False
+        job.queue_hold_reason = None
+        job.queued_by = None
+        job.queued_at = None
+        job.start_time = datetime.now()
+        await self._uow.commit()
+        return ComputeJobOut.model_validate(job)
+
+    async def migrate(self, job_id: int, payload: JobMigrateIn) -> ComputeJobOut:
+        """把暂停排队的任务迁移到另一个有余量的池，并在目标池恢复运行。"""
+        current = await self._uow.jobs.get_or_raise(job_id, "任务")
+        if current.status != "queued" or not current.queue_hold:
+            raise ConflictError("只有暂停调度的排队任务可以迁移资源池")
+        if payload.target_pool_id == current.pool_id:
+            raise ConflictError("目标资源池与当前资源池相同")
+
+        # 两个池必须按主键顺序加锁，避免并发迁移形成相反方向的死锁。
+        pool_ids = sorted({current.pool_id, payload.target_pool_id})
+        pools = {pool_id: await self._uow.pools.lock_for_update(pool_id) for pool_id in pool_ids}
+        job = await self._uow.jobs.lock_for_update(job_id)
+        if job is None or job.status != "queued" or not job.queue_hold:
+            raise ConflictError("任务状态已变化，请刷新后重试")
+        target = pools[payload.target_pool_id]
+        if target.status != "active":
+            raise ConflictError("目标资源池不可用")
+        if target.total_gpu - target.used_gpu < job.gpu_num:
+            raise ConflictError("目标资源池 GPU 余量不足")
+        if target.total_cpu - target.used_cpu < job.cpu_num:
+            raise ConflictError("目标资源池 CPU 余量不足")
+
+        target.used_gpu += job.gpu_num
+        target.used_cpu += job.cpu_num
+        job.pool_id = target.id
         job.status = "running"
         job.queue_hold = False
         job.queue_hold_reason = None

@@ -256,6 +256,69 @@ def test_admin_can_hold_and_resume_running_job_as_real_queue(
     assert payload_of(client.get(f"{_PREFIX}/pools/{pool['id']}", headers=admin))["used_gpu"] == 2
 
 
+def test_held_job_can_migrate_to_another_pool(client: TestClient, admin: dict[str, str]) -> None:
+    """迁移只接受暂停任务，真实占用从目标池扣减，原池保持已释放。"""
+    source = payload_of(
+        client.post(
+            f"{_PREFIX}/pools",
+            json={
+                "pool_code": code("migrate-src"),
+                "pool_name": "迁移源池",
+                "pool_type": "gpu",
+                "total_gpu": 2,
+            },
+            headers=admin,
+        )
+    )
+    target = payload_of(
+        client.post(
+            f"{_PREFIX}/pools",
+            json={
+                "pool_code": code("migrate-dst"),
+                "pool_name": "迁移目标池",
+                "pool_type": "gpu",
+                "total_gpu": 4,
+            },
+            headers=admin,
+        )
+    )
+    customer_id = payload_of(client.get(f"{_PREFIX}/users/customer-options", headers=admin))[0][
+        "id"
+    ]
+    job = payload_of(
+        client.post(
+            f"{_PREFIX}/jobs",
+            json={
+                "pool_id": source["id"],
+                "job_type": "training",
+                "customer_id": customer_id,
+                "gpu_num": 2,
+                "time_limit_minutes": 30,
+            },
+            headers=admin,
+        )
+    )
+    payload_of(
+        client.post(
+            f"{_PREFIX}/jobs/{job['id']}/hold",
+            json={"reason": "等待迁移到空闲资源池"},
+            headers=admin,
+        )
+    )
+    migrated = payload_of(
+        client.post(
+            f"{_PREFIX}/jobs/{job['id']}/migrate",
+            json={"target_pool_id": target["id"]},
+            headers=admin,
+        )
+    )
+    assert migrated["status"] == "running"
+    assert migrated["queue_hold"] is False
+    assert migrated["pool_id"] == target["id"]
+    assert payload_of(client.get(f"{_PREFIX}/pools/{source['id']}", headers=admin))["used_gpu"] == 0
+    assert payload_of(client.get(f"{_PREFIX}/pools/{target['id']}", headers=admin))["used_gpu"] == 2
+
+
 # --------------------- 服务口径：到期结单与排队起调 ---------------------
 
 

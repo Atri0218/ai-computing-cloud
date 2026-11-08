@@ -18,7 +18,7 @@ from app.models.user import User
 from app.schemas.agent import AgentActionOut, AgentActionProposalIn
 from app.schemas.alert import AlertHandleIn
 from app.schemas.alert_report import AlertReportRejectIn, AlertReportTriageIn
-from app.schemas.job import JobHoldIn
+from app.schemas.job import JobHoldIn, JobMigrateIn
 from app.services.alert import AlertService
 from app.services.alert_report import AlertReportService
 from app.services.compute_job import ComputeJobService
@@ -30,6 +30,7 @@ ACTION_AGENT: dict[str, str] = {
     "job_priority": "job",
     "job_hold": "job",
     "job_resume": "job",
+    "job_migrate": "job",
     "alert_report_reject": "alert",
     "alert_report_triage": "alert",
     "alert_resolve": "alert",
@@ -43,6 +44,7 @@ ACTION_SKILL: dict[str, str] = {
     "job_priority": "task_disposition",
     "job_hold": "task_disposition",
     "job_resume": "task_disposition",
+    "job_migrate": "task_disposition",
     "alert_report_reject": "alert_closure",
     "alert_report_triage": "alert_closure",
     "alert_resolve": "alert_closure",
@@ -56,6 +58,7 @@ ACTION_ROLES: dict[str, frozenset[str]] = {
     "job_priority": frozenset({"admin", "operator", "scheduler"}),
     "job_hold": frozenset({"admin", "operator", "scheduler"}),
     "job_resume": frozenset({"admin", "operator", "scheduler"}),
+    "job_migrate": frozenset({"admin", "operator", "scheduler"}),
     "alert_report_reject": frozenset({"admin", "operator"}),
     "alert_report_triage": frozenset({"admin", "operator"}),
     "alert_resolve": frozenset({"admin", "operator"}),
@@ -65,7 +68,7 @@ ACTION_ROLES: dict[str, frozenset[str]] = {
 }
 
 SCOPE_ACTIONS: dict[str, frozenset[str]] = {
-    "job": frozenset({"job_cancel", "job_priority", "job_hold", "job_resume"}),
+    "job": frozenset({"job_cancel", "job_priority", "job_hold", "job_resume", "job_migrate"}),
     "alert": frozenset({"alert_report_reject", "alert_report_triage", "alert_resolve"}),
     "capacity_action": frozenset({"capacity_request"}),
     "reconciliation": frozenset({"reconciliation_ticket"}),
@@ -218,6 +221,7 @@ class AgentActionService:
             "job_priority",
             "job_hold",
             "job_resume",
+            "job_migrate",
             "reconciliation_ticket",
         }:
             job = await self._uow.jobs.get_by_job_no(payload.target_ref)
@@ -241,6 +245,19 @@ class AgentActionService:
                     raise BusinessValidationError("暂停调度必须在 payload.reason 说明原因")
             if action_type == "job_resume" and (job.status != "queued" or not job.queue_hold):
                 raise ConflictError("只有暂停调度的排队任务可以恢复")
+            if action_type == "job_migrate":
+                if job.status != "queued" or not job.queue_hold:
+                    raise ConflictError("只有暂停调度的排队任务可以迁移资源池")
+                target_pool_id = payload.payload.get("target_pool_id")
+                if not isinstance(target_pool_id, int) or target_pool_id <= 0:
+                    raise BusinessValidationError(
+                        "迁移资源池必须在 payload.target_pool_id 指定目标池"
+                    )
+                if target_pool_id == job.pool_id:
+                    raise ConflictError("目标资源池与当前资源池相同")
+                target_pool = await self._uow.pools.get(target_pool_id)
+                if target_pool is None or target_pool.status != "active":
+                    raise NotFoundError("可用目标资源池", target_pool_id)
             return "job", job.id
 
         if action_type in {"alert_report_reject", "alert_report_triage"}:
@@ -342,6 +359,19 @@ class AgentActionService:
                 "queue_hold": result.queue_hold,
             }
 
+        if action.action_type == "job_migrate":
+            result = await ComputeJobService(self._uow).migrate(
+                int(action.target_id),
+                JobMigrateIn(target_pool_id=int(action.payload["target_pool_id"])),
+            )
+            return {
+                "document_no": action.action_no,
+                "business_status": "任务已迁移到目标资源池并恢复运行",
+                "job_no": result.job_no,
+                "status": result.status,
+                "pool_id": result.pool_id,
+            }
+
         if action.action_type == "alert_report_reject":
             result = await AlertReportService(self._uow).reject(
                 int(action.target_id),
@@ -423,27 +453,32 @@ class AgentActionService:
         }
 
     async def _verify(self, action: AgentAction) -> dict[str, Any]:
-        if action.action_type in {"job_cancel", "job_priority", "job_hold", "job_resume"}:
+        if action.action_type in {
+            "job_cancel",
+            "job_priority",
+            "job_hold",
+            "job_resume",
+            "job_migrate",
+        }:
             job = await self._uow.jobs.get_or_raise(int(action.target_id), "任务")
+            if action.action_type == "job_cancel":
+                verified = job.status == "canceled"
+            elif action.action_type == "job_hold":
+                verified = job.status == "queued" and job.queue_hold
+            elif action.action_type in {"job_resume", "job_migrate"}:
+                verified = job.status == "running" and not job.queue_hold
+                if action.action_type == "job_migrate":
+                    verified = verified and job.pool_id == action.payload.get("target_pool_id")
+            else:
+                verified = job.priority == action.payload.get("priority")
             return {
                 "source": "t_compute_job",
                 "job_no": job.job_no,
                 "status": job.status,
+                "pool_id": job.pool_id,
                 "priority": job.priority,
                 "queue_hold": job.queue_hold,
-                "verified": (
-                    job.status == "canceled"
-                    if action.action_type == "job_cancel"
-                    else (
-                        job.status == "queued" and job.queue_hold
-                        if action.action_type == "job_hold"
-                        else (
-                            job.status == "running" and not job.queue_hold
-                            if action.action_type == "job_resume"
-                            else job.priority == action.payload.get("priority")
-                        )
-                    )
-                ),
+                "verified": verified,
             }
         if action.action_type in {"alert_report_reject", "alert_report_triage"}:
             report = await self._uow.alert_reports.get_or_raise(int(action.target_id), "报障")

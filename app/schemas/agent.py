@@ -97,6 +97,7 @@ AgentActionType = Literal[
     "job_priority",
     "job_hold",
     "job_resume",
+    "job_migrate",
     "alert_report_reject",
     "alert_report_triage",
     "alert_resolve",
