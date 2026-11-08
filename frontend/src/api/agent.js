@@ -1,0 +1,17 @@
+import { http } from './request'
+
+/** 业务智能体 API。Agent 一次执行可能跨越多次外部工具，单独放宽超时。 */
+export const agentApi = {
+  catalog() {
+    return http.get('/agents/catalog')
+  },
+  async run(agentKey, data) {
+    return http.post(`/agents/${agentKey}/runs`, data, { timeout: 200_000 })
+  },
+  listRuns(params) {
+    return http.get('/agents/runs', params)
+  },
+  getRun(id) {
+    return http.get(`/agents/runs/${id}`)
+  },
+}

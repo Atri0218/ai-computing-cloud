@@ -111,6 +111,23 @@ class Reference:
     section_title: str | None = None
 
 
+@dataclass(frozen=True)
+class LlmToolCall:
+    """模型返回的一次 Function Calling 请求。"""
+
+    id: str
+    name: str
+    arguments: dict[str, object]
+
+
+@dataclass(frozen=True)
+class LlmToolReply:
+    """允许模型同时返回正文和工具调用；Agent 自行决定下一步。"""
+
+    content: str
+    tool_calls: list[LlmToolCall]
+
+
 def build_context(references: Sequence[Reference]) -> str:
     """把资料拼成带编号的提示词上下文。
 
@@ -248,6 +265,87 @@ class LlmClient:
             )
         return self._extract_content(response.json())
 
+    async def chat_with_tools(
+        self,
+        messages: list[dict[str, object]],
+        tools: list[dict[str, object]],
+    ) -> LlmToolReply:
+        """使用 OpenAI 兼容的 Function Calling 协议让模型选择工具。
+
+        这里只负责协议层，不执行工具。真正执行仍经过 Agent ToolGateway 的参数校验、
+        白名单、权限、超时与 5 次预算。模型给出的参数不是可信业务输入。
+        """
+        self._check_request(messages)
+        payload = self._payload(messages)
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
+        async with self._client() as client:
+            try:
+                response = await client.post(self.chat_url, json=payload)
+            except httpx.HTTPError as exc:
+                raise self._unreachable(exc) from exc
+        if response.status_code != 200:
+            raise ServiceUnavailableError(
+                self._translate_status(response.status_code, response.text)
+            )
+        body = response.json()
+        try:
+            message = body["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ServiceUnavailableError("生成服务返回了无法识别的工具调用响应") from exc
+        calls: list[LlmToolCall] = []
+        for index, raw in enumerate(message.get("tool_calls") or []):
+            function = raw.get("function") or {}
+            name = str(function.get("name") or "")
+            if not name:
+                continue
+            raw_arguments = function.get("arguments") or "{}"
+            try:
+                arguments = (
+                    json.loads(raw_arguments)
+                    if isinstance(raw_arguments, str)
+                    else dict(raw_arguments)
+                )
+            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                raise ServiceUnavailableError(
+                    f"模型为工具 {name} 生成了非法 JSON 参数，已拒绝执行"
+                ) from exc
+            calls.append(
+                LlmToolCall(
+                    id=str(raw.get("id") or f"call_{index + 1}"),
+                    name=name,
+                    arguments=arguments,
+                )
+            )
+        return LlmToolReply(content=str(message.get("content") or ""), tool_calls=calls)
+
+    async def chat_json(self, messages: list[dict[str, str]]) -> dict[str, object]:
+        """要求模型返回 JSON 对象，供 Planner 和 Router 生成结构化决策。"""
+        self._check_request(messages)
+        payload = self._payload(messages)
+        payload["response_format"] = {"type": "json_object"}
+        async with self._client() as client:
+            try:
+                response = await client.post(self.chat_url, json=payload)
+            except httpx.HTTPError as exc:
+                raise self._unreachable(exc) from exc
+        if response.status_code != 200:
+            raise ServiceUnavailableError(
+                self._translate_status(response.status_code, response.text)
+            )
+        content = self._extract_content(response.json()).strip()
+        if content.startswith("```"):
+            content = content.strip("`")
+            if content.startswith("json"):
+                content = content[4:].strip()
+        try:
+            parsed = json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise ServiceUnavailableError("模型未返回合法 JSON 决策，已终止本步骤") from exc
+        if not isinstance(parsed, dict):
+            raise ServiceUnavailableError("模型 JSON 决策必须是对象")
+        return parsed
+
     async def chat_stream(self, messages: list[dict[str, str]]) -> AsyncIterator[str]:
         """流式生成：模型每吐出一段就 yield 一段，正文逐字到达。
 
@@ -290,7 +388,7 @@ class LlmClient:
             # 少一句 system 就会丢掉"只依据资料作答、必须带编号"这两条硬约束
             raise ServiceUnavailableError("生成请求缺少 system 提示词，拒绝发送")
 
-    def _payload(self, messages: list[dict[str, str]], *, stream: bool = False) -> dict:
+    def _payload(self, messages: list[dict[str, object]], *, stream: bool = False) -> dict:
         payload: dict = {
             "model": self.model,
             "temperature": self.temperature,

@@ -5,6 +5,9 @@
 2. SQLAlchemy 关系以字符串形式声明（"DeviceMetric"），需所有模型注册后才能解析。
 """
 
+from app.models.agent_config import AgentConfig
+from app.models.agent_run import AgentRun
+from app.models.agent_step import AgentStep
 from app.models.alert import Alert
 from app.models.alert_report import AlertReport
 from app.models.billing_order import BillingOrder
@@ -19,6 +22,7 @@ from app.models.kb_document import KbDocument
 from app.models.kb_eval_case import KbEvalCase
 from app.models.kb_eval_run import KbEvalRun
 from app.models.kb_eval_run_item import KbEvalRunItem
+from app.models.model_service import ModelService
 from app.models.org import Org
 from app.models.resource_pool import ResourcePool
 from app.models.role_permission import RolePermission
@@ -30,6 +34,9 @@ from app.models.wallet_transaction import WalletTransaction
 __all__ = [
     "Alert",
     "AlertReport",
+    "AgentRun",
+    "AgentStep",
+    "AgentConfig",
     "BillingOrder",
     "ChatMessage",
     "ChatSession",
@@ -42,6 +49,7 @@ __all__ = [
     "KbEvalCase",
     "KbEvalRun",
     "KbEvalRunItem",
+    "ModelService",
     "Org",
     "ResourcePool",
     "RolePermission",

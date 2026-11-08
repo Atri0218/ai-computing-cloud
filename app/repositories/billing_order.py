@@ -55,6 +55,11 @@ class BillingOrderRepository(BaseRepository[BillingOrder]):
         )
         return await self._session.scalar(stmt)
 
+    async def list_by_job_id(self, job_id: int) -> list[BillingOrder]:
+        """列出任务关联的全部订单，供售后 Agent 解释预付和退款依据。"""
+        stmt = select(BillingOrder).where(BillingOrder.job_id == job_id).order_by(BillingOrder.id)
+        return list(await self._session.scalars(stmt))
+
     async def sum_amount(
         self,
         *,
@@ -105,3 +110,43 @@ class BillingOrderRepository(BaseRepository[BillingOrder]):
         stmt = select(BillingOrder).where(*conditions).order_by(BillingOrder.id.desc())
         rows = await self._session.scalars(stmt.offset(offset).limit(limit))
         return list(rows), total
+
+    async def summary_in_range(
+        self,
+        *,
+        start: date,
+        end_exclusive: date,
+        customer_id: int | None = None,
+    ) -> dict[str, object]:
+        """月报工具的订单金额与数量聚合，金额仍使用 Decimal。"""
+        conditions = [
+            BillingOrder.created_at >= start,
+            BillingOrder.created_at < end_exclusive,
+        ]
+        if customer_id is not None:
+            conditions.append(BillingOrder.customer_id == customer_id)
+
+        total = await self._session.scalar(
+            select(func.sum(BillingOrder.total_amount)).where(*conditions)
+        )
+        count = await self._session.scalar(
+            select(func.count()).select_from(BillingOrder).where(*conditions)
+        )
+        paid = await self._session.scalar(
+            select(func.sum(BillingOrder.total_amount)).where(
+                *conditions,
+                BillingOrder.status.in_(("paid", "settled")),
+            )
+        )
+        unpaid = await self._session.scalar(
+            select(func.sum(BillingOrder.total_amount)).where(
+                *conditions,
+                BillingOrder.status == "unpaid",
+            )
+        )
+        return {
+            "total_amount": Decimal(total or 0),
+            "paid_amount": Decimal(paid or 0),
+            "unpaid_amount": Decimal(unpaid or 0),
+            "order_count": int(count or 0),
+        }

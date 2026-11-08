@@ -45,6 +45,32 @@ class ComputeJobRepository(BaseRepository[ComputeJob]):
         stmt = select(ComputeJob).where(ComputeJob.id.in_(ids))
         return list(await self._session.scalars(stmt))
 
+    async def get_by_job_no(self, job_no: str) -> ComputeJob | None:
+        stmt = select(ComputeJob).where(ComputeJob.job_no == job_no.upper()).limit(1)
+        return await self._session.scalar(stmt)
+
+    async def count_by_type_in_range(
+        self,
+        start: date,
+        end_exclusive: date,
+        *,
+        customer_id: int | None = None,
+    ) -> dict[str, int]:
+        """按任务类型统计区间内新建任务数，供月报 Agent 使用。"""
+        conditions = [
+            ComputeJob.created_at >= start,
+            ComputeJob.created_at < end_exclusive,
+        ]
+        if customer_id is not None:
+            conditions.append(ComputeJob.customer_id == customer_id)
+        stmt = (
+            select(ComputeJob.job_type, func.count())
+            .where(*conditions)
+            .group_by(ComputeJob.job_type)
+        )
+        rows = await self._session.execute(stmt)
+        return {str(job_type): int(count) for job_type, count in rows.all()}
+
     async def list_queue(
         self,
         pool_id: int | None = None,

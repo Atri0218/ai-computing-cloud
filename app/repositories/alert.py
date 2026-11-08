@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from sqlalchemy import func, select
 from sqlalchemy.sql import ColumnElement
 
@@ -55,3 +57,21 @@ class AlertRepository(BaseRepository[Alert]):
             .where(Alert.device_id == device_id, Alert.status == "open")
         )
         return int(total or 0)
+
+    async def summary_in_range(self, start: date, end_exclusive: date) -> dict[str, object]:
+        """告警月报聚合：总数、未闭环数和级别分布。"""
+        conditions = [Alert.alert_time >= start, Alert.alert_time < end_exclusive]
+        total = await self._session.scalar(
+            select(func.count()).select_from(Alert).where(*conditions)
+        )
+        open_count = await self._session.scalar(
+            select(func.count()).select_from(Alert).where(*conditions, Alert.status == "open")
+        )
+        rows = await self._session.execute(
+            select(Alert.level, func.count()).where(*conditions).group_by(Alert.level)
+        )
+        return {
+            "total": int(total or 0),
+            "open_count": int(open_count or 0),
+            "by_level": {str(level): int(count) for level, count in rows.all()},
+        }

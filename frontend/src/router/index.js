@@ -230,6 +230,28 @@ export const routes = [
           permission: 'chat:use',
         },
       },
+      {
+        path: 'assistant/agents',
+        name: 'AssistantAgents',
+        component: () => import('@/views/assistant/AgentView.vue'),
+        meta: {
+          title: '业务智能体',
+          icon: 'MagicStick',
+          requiresAuth: true,
+          permission: 'chat:use',
+        },
+      },
+      {
+        path: 'assistant/platform',
+        name: 'AssistantPlatform',
+        component: () => import('@/views/assistant/AgentPlatformView.vue'),
+        meta: {
+          title: '智能体平台',
+          icon: 'Tools',
+          requiresAuth: true,
+          permission: 'system:user:manage',
+        },
+      },
       // ---------- 知识库管理 ----------
       {
         path: 'knowledge/documents',

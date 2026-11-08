@@ -130,7 +130,7 @@ class Settings(BaseSettings):
     # 胜过把空串发往远端换回一句含义不明的 401。
     dashscope_api_key: str = ""
     dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    llm_model: str = "qwen-plus"
+    llm_model: str = "qwen3.8-flash"
     # 问答场景要的是可复现的归纳，不是创造性：温度固定 0
     llm_temperature: float = 0.0
     llm_timeout_seconds: int = 120
@@ -140,6 +140,36 @@ class Settings(BaseSettings):
     # 记忆窗口的 token 预算：只约束【历史对话】，不含 system 提示词与本轮检索资料。
     # 按整轮丢弃，超出的早期轮次不送模型但仍完整保存在库里。
     chat_memory_token_limit: int = 3000
+
+    # ---------- Agent 执行边界 ----------
+    # 这是全项目统一的工具预算。ReAct 循环、LangGraph 执行器和 Router Skill 都使用同一个
+    # RunBudget，不能各自实现一个计数器：否则某个分支就会绕过“最多 5 次”的验收要求。
+    agent_max_tool_calls: int = Field(default=5, ge=1, le=20)
+    agent_max_replans: int = Field(default=1, ge=0, le=3)
+    agent_tool_timeout_seconds: int = Field(default=30, ge=1, le=180)
+    agent_run_timeout_seconds: int = Field(default=180, ge=10, le=900)
+
+    # ---------- MCP 业务工具服务 ----------
+    # Agent 是 MCP Client，业务查询工具由独立 MCP Server 暴露。URL 留在配置里而不是提示词，
+    # 模型无法把请求导向任意地址，避免 SSRF。
+    mcp_url: str = "http://127.0.0.1:8010/mcp"
+    mcp_shared_key: str = ""
+    mcp_server_host: str = "127.0.0.1"
+    mcp_server_port: int = 8010
+    mcp_backend_base_url: str = "http://127.0.0.1:8000/api/v1"
+
+    # ---------- Dify 工作流 ----------
+    # 地址和 Workflow ID 都由服务端固定；模型只生成业务输入，不生成 URL。
+    dify_base_url: str = ""
+    dify_api_key: str = ""
+    dify_report_workflow_key: str = ""
+    dify_timeout_seconds: int = Field(default=60, ge=1, le=300)
+
+    # ---------- LangSmith Trace ----------
+    langsmith_tracing: bool = False
+    langsmith_api_key: str = ""
+    langsmith_project: str = "ai-computing-cloud-agents"
+    langsmith_endpoint: str = "https://api.smith.langchain.com"
 
     @computed_field  # type: ignore[prop-decorator]
     @property

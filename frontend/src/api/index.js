@@ -1,6 +1,8 @@
 /** api 层统一出口：组件只从 '@/api' 导入，禁止直接 import request.js */
 export * from './alert'
 export * from './alertReport'
+export * from './agent'
+export * from './agentPlatform'
 export * from './auth'
 export * from './billing'
 export * from './chat'

@@ -22,6 +22,9 @@ from app.db.session import get_session
 from app.db.uow import UnitOfWork
 from app.exceptions import NotFoundError, PermissionDeniedError, UnauthorizedError
 from app.models.user import User
+from app.services.agent_platform import AgentPlatformService
+from app.services.agent_tools import AgentToolService
+from app.services.agents import AgentService
 from app.services.alert import AlertService
 from app.services.alert_report import AlertReportService
 from app.services.auth import AuthService
@@ -96,6 +99,7 @@ async def get_current_user(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+AccessToken = Annotated[str, Depends(oauth2_scheme)]
 
 
 # ------------------------------- 权限 -------------------------------
@@ -208,6 +212,18 @@ def get_chat_service(uow: UowDep) -> ChatService:
     return ChatService(uow, kb=KbService(uow))
 
 
+def get_agent_tool_service(uow: UowDep) -> AgentToolService:
+    return AgentToolService(uow)
+
+
+def get_agent_service(uow: UowDep) -> AgentService:
+    return AgentService(uow, kb=KbService(uow))
+
+
+def get_agent_platform_service(uow: UowDep) -> AgentPlatformService:
+    return AgentPlatformService(uow)
+
+
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 UserServiceDep = Annotated[UserService, Depends(get_user_service)]
 OrgServiceDep = Annotated[OrgService, Depends(get_org_service)]
@@ -224,3 +240,6 @@ DashboardServiceDep = Annotated[DashboardService, Depends(get_dashboard_service)
 KbServiceDep = Annotated[KbService, Depends(get_kb_service)]
 KbEvalLedgerDep = Annotated[KbEvalLedgerService, Depends(get_kb_eval_ledger_service)]
 ChatServiceDep = Annotated[ChatService, Depends(get_chat_service)]
+AgentToolServiceDep = Annotated[AgentToolService, Depends(get_agent_tool_service)]
+AgentServiceDep = Annotated[AgentService, Depends(get_agent_service)]
+AgentPlatformServiceDep = Annotated[AgentPlatformService, Depends(get_agent_platform_service)]

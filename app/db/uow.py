@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.repositories.agent_config import AgentConfigRepository
+from app.repositories.agent_run import AgentRunRepository
+from app.repositories.agent_step import AgentStepRepository
 from app.repositories.alert import AlertRepository
 from app.repositories.alert_report import AlertReportRepository
 from app.repositories.billing_order import BillingOrderRepository
@@ -24,6 +27,7 @@ from app.repositories.kb_document import KbDocumentRepository
 from app.repositories.kb_eval_case import KbEvalCaseRepository
 from app.repositories.kb_eval_run import KbEvalRunRepository
 from app.repositories.kb_eval_run_item import KbEvalRunItemRepository
+from app.repositories.model_service import ModelServiceRepository
 from app.repositories.org import OrgRepository
 from app.repositories.resource_pool import ResourcePoolRepository
 from app.repositories.role_permission import RolePermissionRepository
@@ -60,6 +64,10 @@ class UnitOfWork:
         self.kb_eval_run_items = KbEvalRunItemRepository(session)
         self.chat_sessions = ChatSessionRepository(session)
         self.chat_messages = ChatMessageRepository(session)
+        self.agent_runs = AgentRunRepository(session)
+        self.agent_steps = AgentStepRepository(session)
+        self.agent_configs = AgentConfigRepository(session)
+        self.model_services = ModelServiceRepository(session)
 
     async def commit(self) -> None:
         """提交事务（由依赖在请求成功返回后调用）。"""
