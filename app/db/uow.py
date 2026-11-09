@@ -34,6 +34,7 @@ from app.repositories.resource_pool import ResourcePoolRepository
 from app.repositories.role_permission import RolePermissionRepository
 from app.repositories.service_plan import ServicePlanRepository
 from app.repositories.user import UserRepository
+from app.repositories.user_audit_log import UserAuditLogRepository
 from app.repositories.wallet import WalletRepository
 from app.repositories.wallet_transaction import WalletTransactionRepository
 
@@ -45,6 +46,7 @@ class UnitOfWork:
         # session 保持私有：Service 只能看到下面的 Repository 门户
         self._session = session
         self.users = UserRepository(session)
+        self.user_audit_logs = UserAuditLogRepository(session)
         self.orgs = OrgRepository(session)
         self.role_permissions = RolePermissionRepository(session)
         self.devices = DeviceRepository(session)

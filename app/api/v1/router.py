@@ -23,6 +23,7 @@ from app.api.v1.endpoints import (
     energy,
     jobs,
     kb,
+    logs,
     orgs,
     pools,
     roles,
@@ -49,3 +50,4 @@ api_v1_router.include_router(agent_tools.router)
 api_v1_router.include_router(agents.router)
 api_v1_router.include_router(agent_actions.router)
 api_v1_router.include_router(agent_platform.router)
+api_v1_router.include_router(logs.router)

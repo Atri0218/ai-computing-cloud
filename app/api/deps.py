@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Annotated
 
-from fastapi import Depends, Query
+from fastapi import Depends, Query, Request
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +28,7 @@ from app.services.agent_tools import AgentToolService
 from app.services.agents import AgentService
 from app.services.alert import AlertService
 from app.services.alert_report import AlertReportService
+from app.services.audit_logs import AuditLogService, SystemLogService
 from app.services.auth import AuthService
 from app.services.billing import BillingService
 from app.services.chat import ChatService
@@ -87,6 +88,7 @@ KeywordDep = Annotated[
 
 # ------------------------------ 当前用户 ------------------------------
 async def get_current_user(
+    request: Request,
     token: Annotated[str, Depends(oauth2_scheme)],
     uow: UowDep,
 ) -> User:
@@ -96,6 +98,10 @@ async def get_current_user(
     if user is None or user.status != "enabled":
         raise UnauthorizedError("用户不存在或已停用")
     assert_token_version(payload, user.token_version)
+    request.state.user_id = user.id
+    request.state.username = user.username
+    request.state.role = user.role
+    request.state.org_id = user.org_id
     return user
 
 
@@ -149,6 +155,14 @@ def assert_owner(scope: int | None, owner_id: int | None, resource: str = "资�
 # ------------------------------ Service ------------------------------
 def get_auth_service(uow: UowDep) -> AuthService:
     return AuthService(uow)
+
+
+def get_audit_log_service(uow: UowDep) -> AuditLogService:
+    return AuditLogService(uow)
+
+
+def get_system_log_service() -> SystemLogService:
+    return SystemLogService()
 
 
 def get_user_service(uow: UowDep) -> UserService:
@@ -230,6 +244,7 @@ def get_agent_platform_service(uow: UowDep) -> AgentPlatformService:
 
 
 AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
+AuditLogServiceDep = Annotated[AuditLogService, Depends(get_audit_log_service)]
 UserServiceDep = Annotated[UserService, Depends(get_user_service)]
 OrgServiceDep = Annotated[OrgService, Depends(get_org_service)]
 RbacServiceDep = Annotated[RbacService, Depends(get_rbac_service)]
@@ -249,3 +264,4 @@ AgentToolServiceDep = Annotated[AgentToolService, Depends(get_agent_tool_service
 AgentServiceDep = Annotated[AgentService, Depends(get_agent_service)]
 AgentActionServiceDep = Annotated[AgentActionService, Depends(get_agent_action_service)]
 AgentPlatformServiceDep = Annotated[AgentPlatformService, Depends(get_agent_platform_service)]
+SystemLogServiceDep = Annotated[SystemLogService, Depends(get_system_log_service)]

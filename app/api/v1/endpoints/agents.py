@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from app.api.deps import (
     AccessToken,
@@ -31,18 +31,21 @@ async def catalog(service: AgentServiceDep, user: CurrentUser) -> list[AgentInfo
 
 @router.post("/{agent_key}/runs", response_model=AgentRunOut, summary="执行 Agent")
 async def run_agent(
+    request: Request,
     agent_key: str,
     payload: AgentRunIn,
     service: AgentServiceDep,
     user: CurrentUser,
     access_token: AccessToken,
 ) -> AgentRunOut:
+    trace_id = uuid.uuid4().hex
+    request.state.trace_id = trace_id
     return await service.run(
         agent_key,
         payload,
         user,
         access_token,
-        trace_id=uuid.uuid4().hex,
+        trace_id=trace_id,
     )
 
 

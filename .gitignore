@@ -19,6 +19,7 @@ htmlcov/
 
 # 本地运行日志
 *.log
+logs/
 
 # 向量库与上传原件：Chroma 索引、入库的文档原本都是本机数据，不入库
 chroma_db/

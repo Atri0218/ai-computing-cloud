@@ -94,7 +94,7 @@ Settings → Languages & Frameworks → Node.js 指到本机的 `node.exe`。
 | 4 未登录拒绝、口令不明文 | `test_unauthenticated_requests_rejected`、`test_low_privilege_token_rejected`、`test_passwords_are_argon2id_and_never_returned`、`test_register_cannot_grant_admin`、`test_wrong_password_rejected`、`test_logout_invalidates_old_token` | 六条业务路由无 token 一律 401 且走统一信封；真 token 权限不足是 403；库里每行都是 `$argon2id$` 且不含明文；用户列表响应里没有口令字段；注册塞 `role=admin` 仍是客户；登出后旧 token 立刻 401 |
 
 ```bash
-uv run pytest -q                                 # 全量（当前 332 条，其中 27 条必过项走真库）
+uv run pytest -q                                 # 全量（当前 337 条，其中 27 条必过项走真库）
 uv run pytest tests/test_mandatory_items.py -v   # 只跑必过项
 ```
 

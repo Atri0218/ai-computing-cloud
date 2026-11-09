@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from app.api.deps import AuthServiceDep, CurrentUser, RbacServiceDep
 from app.core.response import UnifiedApiRoute
+from app.core.security import TOKEN_TYPE_ACCESS, decode_token
 from app.schemas.common import LoginIn, RefreshIn, TokenOut
 from app.schemas.user import MeOut, RegisterIn
 
@@ -13,17 +14,29 @@ router = APIRouter(prefix="/auth", tags=["认证"], route_class=UnifiedApiRoute)
 
 
 @router.post("/login", response_model=TokenOut, summary="用户名密码登录")
-async def login(payload: LoginIn, service: AuthServiceDep) -> TokenOut:
-    return await service.login(payload.username, payload.password)
+async def login(payload: LoginIn, service: AuthServiceDep, request: Request) -> TokenOut:
+    result = await service.login(payload.username, payload.password)
+    claims = decode_token(result.access_token, expected_type=TOKEN_TYPE_ACCESS)
+    request.state.user_id = int(claims["sub"])
+    request.state.username = payload.username
+    request.state.role = claims.get("role")
+    request.state.org_id = claims.get("org_id")
+    return result
 
 
 @router.post("/register", response_model=TokenOut, summary="客户自助注册（注册即登录）")
-async def register(payload: RegisterIn, service: AuthServiceDep) -> TokenOut:
+async def register(payload: RegisterIn, service: AuthServiceDep, request: Request) -> TokenOut:
     """公开接口，不需要 token。
 
     角色由服务端固定为 customer；注册成功直接返回 token，前端免二次登录。
     """
-    return await service.register(payload)
+    result = await service.register(payload)
+    claims = decode_token(result.access_token, expected_type=TOKEN_TYPE_ACCESS)
+    request.state.user_id = int(claims["sub"])
+    request.state.username = payload.username
+    request.state.role = claims.get("role")
+    request.state.org_id = claims.get("org_id")
+    return result
 
 
 @router.post("/refresh", response_model=TokenOut, summary="刷新 token")

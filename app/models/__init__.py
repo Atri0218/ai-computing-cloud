@@ -29,6 +29,7 @@ from app.models.resource_pool import ResourcePool
 from app.models.role_permission import RolePermission
 from app.models.service_plan import ServicePlan
 from app.models.user import User
+from app.models.user_audit_log import UserAuditLog
 from app.models.wallet import Wallet
 from app.models.wallet_transaction import WalletTransaction
 
@@ -57,6 +58,7 @@ __all__ = [
     "RolePermission",
     "ServicePlan",
     "User",
+    "UserAuditLog",
     "Wallet",
     "WalletTransaction",
 ]

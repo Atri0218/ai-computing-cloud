@@ -45,6 +45,7 @@ SEARCHABLE_REPOS = {
     "KbEvalCaseRepository",
     "OrgRepository",
     "ResourcePoolRepository",
+    "UserAuditLogRepository",
     "UserRepository",
 }
 

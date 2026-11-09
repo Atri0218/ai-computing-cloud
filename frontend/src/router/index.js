@@ -312,6 +312,17 @@ export const routes = [
           permission: 'system:user:manage',
         },
       },
+      {
+        path: 'system/logs',
+        name: 'SystemLogs',
+        component: () => import('@/views/system/SystemLogView.vue'),
+        meta: {
+          title: '日志中心',
+          icon: 'Monitor',
+          requiresAuth: true,
+          permission: 'system:user:manage',
+        },
+      },
     ],
   },
   // 兜底：未知路径进 404，必须放最后
