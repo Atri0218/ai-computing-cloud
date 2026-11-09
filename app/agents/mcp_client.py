@@ -19,6 +19,14 @@ def _trace_inputs(inputs: dict[str, Any]) -> dict[str, Any]:
     return {"tool_name": inputs.get("name"), "arguments": inputs.get("arguments")}
 
 
+def _leaf_exception(exc: BaseException) -> BaseException:
+    """展开 ExceptionGroup，给用户展示最内层可操作的连接错误。"""
+    if isinstance(exc, BaseExceptionGroup):
+        for child in exc.exceptions:
+            return _leaf_exception(child)
+    return exc
+
+
 class McpToolClient:
     """每次调用建立一次 Streamable HTTP MCP 会话。
 
@@ -62,9 +70,13 @@ class McpToolClient:
                 "tool_timeout", f"MCP 工具 {name} 超过 {timeout} 秒未返回，系统不可用"
             ) from exc
         except Exception as exc:
+            leaf = _leaf_exception(exc)
             raise ToolExecutionError(
                 "mcp_unavailable",
-                f"MCP 工具服务不可用：{type(exc).__name__}。本次没有取得业务结果",
+                (
+                    f"MCP 工具服务不可用：{type(leaf).__name__}: {leaf}。"
+                    "请确认 MCP Server 已在 8010 端口启动，本次没有取得业务结果"
+                ),
             ) from exc
 
         if result.is_error:

@@ -33,6 +33,19 @@ def _tool_message(call_id: str, name: str, payload: object) -> dict[str, object]
     }
 
 
+def _has_held_queue_result(messages: list[dict[str, object]]) -> bool:
+    for message in messages:
+        if message.get("role") != "tool":
+            continue
+        try:
+            payload = json.loads(str(message.get("content") or ""))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+        if isinstance(payload, dict) and payload.get("queue_hold") is True:
+            return True
+    return False
+
+
 class ReActEngine:
     """“模型选工具 → 网关执行 → 结果回喂 → 模型再决定”的通用循环。"""
 
@@ -61,11 +74,32 @@ class ReActEngine:
         citations: list[dict[str, object]] = []
         failures: list[str] = []
         failure_codes: set[str] = set()
+        action_nudge_sent = False
         # 模型轮次略大于工具预算，给“最后观测后再生成结论”留一轮；
         # 真正限制执行次数的是 RunBudget，不能用轮次代替。
         for _ in range(self._budget.max_tool_calls + 2):
             reply = await self._model.chat_with_tools(messages, tools)
             if not reply.tool_calls:
+                if (
+                    not action_nudge_sent
+                    and self._gateway.role in {"admin", "operator", "scheduler"}
+                    and "create_action_proposal" in self._gateway.allowlist
+                    and _has_held_queue_result(messages)
+                ):
+                    messages.append(
+                        {
+                            "role": "system",
+                            "content": (
+                                "真实任务结果显示 queue_hold=true。你是管理/调度角色，"
+                                "不能只给建议后结束。请立即调用 create_action_proposal："
+                                "action_type=job_resume，target_ref 使用刚才真实返回的 job_no，"
+                                "payload={}，并在 reason 中写明恢复依据。"
+                                "创建处置单后等待管理员在界面确认，不得声称已经恢复。"
+                            ),
+                        }
+                    )
+                    action_nudge_sent = True
+                    continue
                 answer = reply.content.strip()
                 if not answer:
                     raise ToolExecutionError(

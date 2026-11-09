@@ -69,6 +69,7 @@ class FakeMcp:
                 "gpu_num": 2,
                 "customer_id": 7,
                 "pool_id": 2,
+                "queue_hold": True,
             }
         if name == "get_pool_status":
             return {
@@ -201,6 +202,56 @@ class EndlessToolModel:
         )
 
 
+class FinalBeforeActionModel:
+    """模拟模型查到 queue_hold 后只想给建议、漏掉动作提议的情况。"""
+
+    def __init__(self) -> None:
+        self.round = 0
+        self.saw_nudge = False
+
+    async def chat_with_tools(self, messages, tools):
+        self.round += 1
+        if self.round == 1:
+            return LlmToolReply(
+                content="",
+                tool_calls=[
+                    LlmToolCall(
+                        id="job",
+                        name="get_job_status",
+                        arguments={"job_no": "JOB20261028134F4F"},
+                    )
+                ],
+            )
+        if self.round == 2:
+            return LlmToolReply(content="任务已暂停调度，可以恢复。", tool_calls=[])
+        self.saw_nudge = any(
+            message.get("role") == "system" and "不能只给建议后结束" in str(message.get("content"))
+            for message in messages
+        )
+        return LlmToolReply(
+            content="",
+            tool_calls=[
+                LlmToolCall(
+                    id="proposal",
+                    name="create_action_proposal",
+                    arguments={
+                        "action_type": "job_resume",
+                        "target_ref": "JOB20261028134F4F",
+                        "summary": "恢复暂停任务",
+                        "reason": "真实任务 queue_hold=true",
+                        "payload": {},
+                    },
+                )
+            ],
+        )
+
+    async def final(self):
+        return LlmToolReply(
+            content="已创建恢复调度处置单 ACT20261108TEST0001，等待管理员确认。",
+            tool_calls=[],
+        )
+
+
 def context(role: str = "admin") -> RunContext:
     return RunContext(
         user_id=7,
@@ -283,6 +334,36 @@ async def test_tool_budget_stops_at_five_calls() -> None:
     assert result.status == "stopped"
     assert result.stop_reason == "tool_budget_exceeded"
     assert budget.tool_calls == 5
+
+
+@pytest.mark.asyncio
+async def test_admin_held_queue_result_is_nudged_to_create_confirmation_action() -> None:
+    budget = RunBudget(max_tool_calls=5, max_replans=1)
+    mcp = FakeMcp()
+    gateway = ToolGateway(
+        kb=FakeKb(),
+        context=context("admin"),
+        budget=budget,
+        sink=MemorySink(),
+        scope="job",
+        mcp_client=mcp,
+    )
+
+    class Model(FinalBeforeActionModel):
+        async def chat_with_tools(self, messages, tools):
+            if self.round >= 3:
+                self.round += 1
+                if self.round >= 5:
+                    return await self.final()
+            return await super().chat_with_tools(messages, tools)
+
+    model = Model()
+    engine = ReActEngine(model=model, gateway=gateway, budget=budget)
+    result = await engine.run(system_prompt="system", question="为什么排队？")
+
+    assert model.saw_nudge is True
+    assert [name for name, _ in mcp.calls] == ["get_job_status", "create_action_proposal"]
+    assert "等待管理员确认" in result.answer
 
 
 class FakeAlertGateway:

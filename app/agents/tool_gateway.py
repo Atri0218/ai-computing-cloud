@@ -65,6 +65,10 @@ class ToolGateway:
             allowed = allowed - {"search_knowledge"}
         return allowed
 
+    @property
+    def role(self) -> str:
+        return self._context.role
+
     def switch_scope(self, scope: str) -> None:
         """Router 在模型完成路由后切换 Skill 白名单。"""
         if scope not in TOOL_ALLOWLISTS:
