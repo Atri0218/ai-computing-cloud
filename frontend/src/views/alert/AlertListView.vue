@@ -215,6 +215,7 @@ onMounted(() => {
       </template>
 
       <el-table :data="reports.items" border stripe>
+        <el-table-column prop="id" label="报障 ID" width="90" />
         <el-table-column label="报障时间" min-width="160">
           <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
         </el-table-column>
@@ -301,6 +302,7 @@ onMounted(() => {
       </template>
 
       <el-table :data="result.items" border stripe>
+        <el-table-column prop="id" label="告警 ID" width="90" />
         <el-table-column prop="device_code" label="设备编码" min-width="120" />
         <el-table-column label="类型" width="110">
           <template #default="{ row }">{{ labelOf(ALERT_TYPES, row.alert_type) }}</template>
