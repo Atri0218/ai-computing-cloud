@@ -198,10 +198,18 @@ onMounted(() => {
           <el-tag>{{ ARCH_LABELS[selected.architecture] }}</el-tag>
         </div>
 
-        <div v-if="selected.skills?.length" class="skill-row">
-          <el-tag v-for="skill in selected.skills" :key="skill.key" effect="plain">
-            {{ skill.name }} · {{ skill.knowledge_scope }}
-          </el-tag>
+        <div v-if="selected.skills?.length" class="skill-card-grid">
+          <article v-for="skill in selected.skills" :key="skill.key" class="skill-card">
+            <div class="skill-card__head">
+              <strong>{{ skill.name }}</strong>
+              <el-tag size="small" effect="plain">独立 Skill</el-tag>
+            </div>
+            <p>{{ skill.description }}</p>
+            <div class="skill-card__meta">
+              <span>知识范围：{{ skill.knowledge_scope }}</span>
+              <span>{{ skill.tools.length }} 个工具</span>
+            </div>
+          </article>
         </div>
 
         <div class="sample-row">
@@ -510,12 +518,56 @@ onMounted(() => {
   color: var(--el-text-color-secondary);
 }
 
-.skill-row,
 .sample-row,
 .citation-list {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.skill-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.skill-card {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-height: 156px;
+  padding: 18px;
+  background: var(--el-fill-color-lighter);
+  border: 1px dashed var(--el-border-color);
+  border-radius: 10px;
+}
+
+.skill-card__head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.skill-card__head strong {
+  color: var(--el-color-primary);
+  font-size: 17px;
+}
+
+.skill-card p {
+  margin: 0;
+  color: var(--el-text-color-regular);
+  line-height: 1.65;
+}
+
+.skill-card__meta {
+  display: grid;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 10px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  border-top: 1px solid var(--el-border-color-lighter);
 }
 
 .action-list {
@@ -703,6 +755,10 @@ onMounted(() => {
 
 @media (max-width: 900px) {
   .agent-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .skill-card-grid {
     grid-template-columns: 1fr;
   }
 }
