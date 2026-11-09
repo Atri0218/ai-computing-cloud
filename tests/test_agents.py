@@ -537,6 +537,8 @@ def test_three_agents_have_expected_architectures_and_business_scope() -> None:
     ]
     assert all("create_action_proposal" in agent.tools for agent in AGENTS.values())
     assert all("search_knowledge" in agent.tools for agent in AGENTS.values())
+    assert "diagnose_alert_report_demo" in AGENTS["alert"].tools
+    assert "诊断设备告警类型" in AGENTS["alert"].sample_questions[0]
 
 
 def test_action_and_mcp_routes_are_exposed() -> None:

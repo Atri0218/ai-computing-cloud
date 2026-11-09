@@ -7,8 +7,9 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from app.core.config import settings
 from app.db.uow import UnitOfWork
-from app.exceptions import BusinessValidationError, NotFoundError
+from app.exceptions import BusinessValidationError, NotFoundError, PermissionDeniedError
 from app.models.user import User
 
 
@@ -275,6 +276,69 @@ class AgentToolService:
             "gpu_model": device.gpu_model,
             "cpu_cores": device.cpu_cores,
             "memory_gb": device.memory_gb,
+        }
+
+    async def diagnose_report_demo(self, user: User, job_no: str) -> dict[str, Any]:
+        """生成明确标注的演示分诊诊断，不冒充真实监控或设备绑定。
+
+        平台当前只记录任务所属资源池，没有任务到具体设备的绑定。课程演示模式从真实
+        报障和任务出发，用稳定规则给出候选设备、告警类型和级别；管理员必须在确认
+        弹窗中审阅，确认后才会写入真实告警记录。
+        """
+        if not settings.agent_triage_demo_mode:
+            raise BusinessValidationError("模拟分诊诊断未启用")
+        if user.role not in {"admin", "operator"}:
+            raise PermissionDeniedError("只有管理员或运维可以使用演示分诊")
+        job = await self._uow.jobs.get_by_job_no(job_no)
+        if job is None:
+            raise NotFoundError("任务")
+        report = await self._uow.alert_reports.find_pending(job.id)
+        if report is None:
+            raise NotFoundError("待分诊报障")
+        devices = await self._uow.devices.list_all(
+            filters={"device_type": "gpu", "status": "running"},
+            order_by="device_code",
+            limit=20,
+        )
+        if not devices:
+            devices = await self._uow.devices.list_all(
+                filters={"device_type": "gpu"},
+                order_by="device_code",
+                limit=20,
+            )
+        if not devices:
+            raise NotFoundError("可模拟的 GPU 设备")
+        device = next(
+            (item for item in devices if item.device_code.upper() == "GPU-A02"),
+            devices[0],
+        )
+        content = report.content
+        if any(word in content for word in ("温度", "过温", "高温")):
+            alert_type, level = "temp", "critical"
+            note = f"演示诊断：{device.device_code} 疑似温度异常，请结合真实温度曲线复核"
+        elif any(word in content for word in ("网络", "丢包", "延迟")):
+            alert_type, level = "network", "warning"
+            note = f"演示诊断：{device.device_code} 疑似网络异常，请结合交换机日志复核"
+        elif any(word in content for word in ("离线", "宕机", "失联")):
+            alert_type, level = "offline", "critical"
+            note = f"演示诊断：{device.device_code} 疑似离线，请结合带外管理核实"
+        else:
+            alert_type, level = "load", "warning"
+            note = f"演示诊断：任务输出异常，候选设备 {device.device_code}，建议核验计算单元和负载"
+        return {
+            "simulation": True,
+            "report_id": report.id,
+            "job_no": job.job_no,
+            "pool_id": job.pool_id,
+            "device_id": device.id,
+            "device_code": device.device_code,
+            "alert_type": alert_type,
+            "level": level,
+            "note": note,
+            "disclaimer": (
+                "该设备为演示候选，不是平台实时监控结论；平台没有任务-设备绑定记录。"
+                "管理员确认前，不会生成正式告警。"
+            ),
         }
 
     async def monthly_report_facts(self, user: User, month: str) -> dict[str, Any]:

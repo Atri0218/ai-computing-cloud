@@ -148,6 +148,9 @@ class Settings(BaseSettings):
     agent_max_replans: int = Field(default=1, ge=0, le=3)
     agent_tool_timeout_seconds: int = Field(default=30, ge=1, le=180)
     agent_run_timeout_seconds: int = Field(default=180, ge=10, le=900)
+    # 课程演示模式：没有真实任务-设备绑定或监控数据时，允许工具生成明确标注的模拟
+    # 分诊诊断，供管理员在确认前审阅。生产环境应保持 false，禁止伪造设备归因。
+    agent_triage_demo_mode: bool = False
 
     # ---------- MCP 业务工具服务 ----------
     # Agent 是 MCP Client，业务查询工具由独立 MCP Server 暴露。URL 留在配置里而不是提示词，

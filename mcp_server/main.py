@@ -222,6 +222,16 @@ async def get_device(device_code: str, ctx: Context[Any, Any]) -> dict[str, Any]
 
 
 @mcp.tool()
+async def diagnose_alert_report_demo(job_no: str, ctx: Context[Any, Any]) -> dict[str, Any]:
+    """演示模式：根据真实报障生成候选设备、类型、级别和分诊说明，结果明确标记为模拟。"""
+    return await _backend_get(
+        ctx,
+        "/agent-tools/alert-reports/demo-diagnosis",
+        params={"job_no": job_no},
+    )
+
+
+@mcp.tool()
 async def create_action_proposal(
     action_type: str,
     target_ref: str,

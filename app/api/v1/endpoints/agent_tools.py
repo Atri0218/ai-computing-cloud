@@ -125,6 +125,15 @@ async def device_detail(
     return await service.device_detail(user, device_code)
 
 
+@router.get("/alert-reports/demo-diagnosis", summary="生成演示分诊诊断（MCP）")
+async def diagnose_report_demo(
+    service: AgentToolServiceDep,
+    user: CurrentUser,
+    job_no: str = Query(min_length=4, max_length=64),
+) -> dict[str, Any]:
+    return await service.diagnose_report_demo(user, job_no)
+
+
 @router.post("/action-proposals", summary="创建待确认 Agent 处置单（MCP）")
 async def create_action_proposal(
     payload: AgentActionProposalIn,

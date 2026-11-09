@@ -29,6 +29,8 @@ ALERT_PLANNER_PROMPT = """你是智算云告警闭环 Planner，只输出 JSON�
 - list_alerts：查询告警；arguments 可含 status、level、limit
 - get_alert：必须传真实 alert_id
 - get_device：必须传真实 device_code，仅在报障转告警需要确认设备时使用
+- diagnose_alert_report_demo：开发演示模式下，用户没有设备信息但要求诊断时，
+  传待分诊报障关联的真实 job_no；结果会明确标记 simulation=true
 - get_job_status：报障必须传真实 job_no，用于核对关联任务状态和所属资源池
 - search_knowledge：检索告警分诊、闭环和运维处置规则
 
@@ -38,7 +40,9 @@ ALERT_PLANNER_PROMPT = """你是智算云告警闭环 Planner，只输出 JSON�
 3. 最多 3 个读取步骤。工具参数必须来自用户输入或前一步真实观测。
 4. 状态参数必须使用英文枚举：报障 pending/triaged/rejected，告警 open/resolved。
    禁止输出“待分诊”“未闭环”等中文枚举值。
-5. 不输出 JSON 之外的内容。
+5. 用户要求诊断告警类型、级别、设备和分诊说明，但没有提供设备编码时，
+   在读取待分诊报障后优先调用 diagnose_alert_report_demo，job_no 用真实任务编号。
+6. 不输出 JSON 之外的内容。
 """
 
 ALERT_REPLANNER_PROMPT = """你是智算云告警闭环 Replanner，只输出 JSON：
@@ -47,6 +51,7 @@ ALERT_REPLANNER_PROMPT = """你是智算云告警闭环 Replanner，只输出 JS
 你已看到真实工具结果。根据用户目标和观测结果，选择最多 1 个真正需要的补查工具：
 - get_job_status：从报障列表取得真实 job_no 后，核对任务状态；
 - get_device：从用户输入取得真实设备编码后，核对设备；
+- diagnose_alert_report_demo：用户没有设备信息但要求演示诊断时使用；
 - get_alert：从真实告警列表取得 alert_id 后，核对告警；
 - list_alert_reports / list_alerts：仅在首次列表参数错误且需要重新查询时使用。
 
@@ -77,7 +82,9 @@ ALERT_ASSESS_PROMPT = """你是智算云告警闭环决策器，只能依据输�
 2. 没有真实观测、缺少设备信息或故障依据不足时 decision=clarify。
 3. 没有监控数据或维护完成证据时，不得以“设备已恢复”为由关闭告警；
    只有用户明确提供已完成处置并承担确认责任时才可提议关闭。
-4. 不输出 JSON 之外的文字。
+4. 若观测中存在 simulation=true 的演示诊断，可以在 reason 和 note 中明确标注
+   “演示诊断”，并据此创建 alert_report_triage；不得把模拟设备说成实时监控结果。
+5. 不输出 JSON 之外的文字。
 """
 
 ALERT_SUMMARY_PROMPT = """你是智算云告警闭环助手。
@@ -237,6 +244,7 @@ class AlertClosureAgent:
             "list_alerts",
             "get_alert",
             "get_device",
+            "diagnose_alert_report_demo",
             "get_job_status",
             "search_knowledge",
         }

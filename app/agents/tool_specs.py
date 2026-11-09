@@ -123,6 +123,15 @@ class DeviceDetailArgs(AppBaseModel):
         return value.strip().upper()
 
 
+class ReportDemoDiagnosisArgs(AppBaseModel):
+    job_no: str = Field(min_length=4, max_length=64, description="待分诊报障关联的真实任务号")
+
+    @field_validator("job_no")
+    @classmethod
+    def _normalize_job_no(cls, value: str) -> str:
+        return value.strip().upper()
+
+
 class ActionProposalArgs(AppBaseModel):
     action_type: Literal[
         "job_cancel",
@@ -255,6 +264,16 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         source="mcp",
         timeout_seconds=settings.agent_tool_timeout_seconds,
     ),
+    "diagnose_alert_report_demo": ToolSpec(
+        name="diagnose_alert_report_demo",
+        description=(
+            "课程演示模式：根据真实报障内容生成候选设备、告警类型、级别和分诊说明。"
+            "返回 simulation=true 和免责声明，绝不能冒充实时监控结论。"
+        ),
+        args_model=ReportDemoDiagnosisArgs,
+        source="mcp",
+        timeout_seconds=settings.agent_tool_timeout_seconds,
+    ),
     "create_action_proposal": ToolSpec(
         name="create_action_proposal",
         description=(
@@ -295,6 +314,7 @@ TOOL_ALLOWLISTS: dict[str, frozenset[str]] = {
             "list_alerts",
             "get_alert",
             "get_device",
+            "diagnose_alert_report_demo",
             "get_job_status",
             "create_action_proposal",
         }
