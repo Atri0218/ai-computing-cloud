@@ -34,8 +34,15 @@ AGENTS: dict[str, AgentInfo] = {
         roles=["admin", "operator"],
         tools=sorted(TOOL_ALLOWLISTS["alert"]),
         sample_questions=[
-            "查看待分诊报障，结合告警处置规则告诉我应该驳回还是转告警",
-            "有哪些未闭环严重告警？核对真实记录后给出处置方案",
+            (
+                "将待分诊报障 6 转为正式告警：认定设备 GPU-A02，类型 load，"
+                "级别 warning，说明为“任务输出全零，需要排查 GPU-A02”。"
+                "请先核对真实设备和规则，再创建待确认处置单。"
+            ),
+            (
+                "针对未闭环告警 14，我已确认完成网络和节点检查，可以关闭。"
+                "请先核对真实告警状态和处置规则，再创建待确认关闭处置单。"
+            ),
         ],
     ),
     "operations": AgentInfo(
