@@ -1,4 +1,4 @@
-import { http } from './request'
+import { http, streamPost } from './request'
 
 /** 业务智能体 API。Agent 一次执行可能跨越多次外部工具，单独放宽超时。 */
 export const agentApi = {
@@ -7,6 +7,9 @@ export const agentApi = {
   },
   async run(agentKey, data) {
     return http.post(`/agents/${agentKey}/runs`, data, { timeout: 200_000 })
+  },
+  streamRun(agentKey, data, handlers) {
+    return streamPost(`/agents/${agentKey}/runs/stream`, data, handlers)
   },
   listRuns(params) {
     return http.get('/agents/runs', params)

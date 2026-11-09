@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,7 +16,10 @@ from app.agents.react_engine import ReActEngine
 from app.agents.router_agent import RouterAgent
 from app.agents.tool_gateway import ToolGateway
 from app.agents.tool_specs import TOOL_ALLOWLISTS
+from app.api.v1.endpoints.agents import _stream_agent_events
+from app.exceptions import AppError
 from app.main import create_app
+from app.schemas.agent import AgentRunIn
 from app.services.kb_llm import LlmToolCall, LlmToolReply
 from app.services.secret_box import decrypt_api_key, encrypt_api_key
 
@@ -550,6 +554,115 @@ def test_action_and_mcp_routes_are_exposed() -> None:
     assert "/api/v1/agent-actions" in paths
     assert "/api/v1/agent-tools/action-proposals" in paths
     assert "/api/v1/agents/{agent_key}/runs" in paths
+    assert "/api/v1/agents/{agent_key}/runs/stream" in paths
+
+
+@pytest.mark.asyncio
+async def test_agent_stream_broadcasts_persisted_steps_before_final() -> None:
+    class StreamingService:
+        async def run(
+            self,
+            agent_key: str,
+            payload: AgentRunIn,
+            user: Any,
+            access_token: str,
+            *,
+            trace_id: str,
+            on_started,
+            on_step,
+        ):
+            now = datetime.now()
+            run = SimpleNamespace(
+                id=18,
+                agent_key=agent_key,
+                architecture="react",
+                question=payload.question,
+                status="running",
+                trace_id=trace_id,
+                started_at=now,
+            )
+            await on_started(run)
+            await on_step(
+                SimpleNamespace(
+                    id=31,
+                    seq=1,
+                    kind="tool_call",
+                    node="job",
+                    tool_name="get_job_status",
+                    arguments={"job_no": "JOB20261108000001"},
+                    result=None,
+                    success=None,
+                    elapsed_ms=None,
+                    error_code=None,
+                    error_message=None,
+                    detail="模型选择调用 get_job_status",
+                    created_at=now,
+                )
+            )
+            final = {
+                "id": 18,
+                "agent_key": agent_key,
+                "architecture": "react",
+                "question": payload.question,
+                "status": "succeeded",
+                "route_skill": None,
+                "plan": None,
+                "final_answer": "真实结果",
+                "citations": [],
+                "trace_id": trace_id,
+                "tool_call_count": 1,
+                "replan_count": 0,
+                "stop_reason": "model_final",
+                "error_code": None,
+                "error_message": None,
+                "started_at": now.isoformat(),
+                "finished_at": now.isoformat(),
+                "created_at": now.isoformat(),
+                "steps": [],
+            }
+            return SimpleNamespace(model_dump=lambda **_: final)
+
+    events = [
+        event
+        async for event in _stream_agent_events(
+            service=StreamingService(),
+            agent_key="job",
+            payload=AgentRunIn(question="查询任务"),
+            user=SimpleNamespace(id=7),
+            access_token="secret-token",
+            trace_id="trace-stream",
+            heartbeat_seconds=1,
+        )
+    ]
+
+    assert [event["event"] for event in events] == ["started", "step", "final", "done"]
+    assert events[1]["data"]["seq"] == 1
+    assert events[1]["data"]["arguments"] == {"job_no": "JOB20261108000001"}
+    assert events[2]["data"]["status"] == "succeeded"
+    assert "secret-token" not in str(events)
+
+
+@pytest.mark.asyncio
+async def test_agent_stream_reports_error_without_done() -> None:
+    class FailingService:
+        async def run(self, *args, **kwargs):
+            raise AppError("工具不可用", code=10503, http_status=503)
+
+    events = [
+        event
+        async for event in _stream_agent_events(
+            service=FailingService(),
+            agent_key="job",
+            payload=AgentRunIn(question="查询任务"),
+            user=SimpleNamespace(id=7),
+            access_token="secret-token",
+            trace_id="trace-error",
+            heartbeat_seconds=1,
+        )
+    ]
+
+    assert [event["event"] for event in events] == ["error"]
+    assert events[0]["data"] == {"code": 10503, "message": "工具不可用"}
 
 
 def test_model_api_key_is_encrypted_at_rest() -> None:

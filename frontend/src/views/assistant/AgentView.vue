@@ -5,6 +5,7 @@ import { computed, onMounted, ref } from 'vue'
 import MarkdownLite from '@/components/MarkdownLite.vue'
 import PageCard from '@/components/PageCard.vue'
 import { agentApi } from '@/api'
+import { useAgentStreamStore } from '@/stores/agentStream'
 
 const ARCH_LABELS = {
   react: 'ReAct 循环',
@@ -17,6 +18,12 @@ const ACTION_LABELS = {
   job_hold: '暂停调度并保留排队',
   job_resume: '恢复任务调度',
   job_migrate: '迁移到其他资源池并恢复',
+  alert_report_reject: '驳回待分诊报障',
+  alert_report_triage: '转为正式告警',
+  alert_resolve: '关闭告警',
+  capacity_request: '创建容量扩容申请单',
+  reconciliation_ticket: '创建对账异常单',
+  shift_handover: '创建值班交接单',
 }
 const ACTION_STATUS_LABELS = {
   pending_confirmation: '待确认',
@@ -31,29 +38,36 @@ const ACTION_STATUS_LABELS = {
 const agents = ref([])
 const selectedKey = ref('')
 const question = ref('')
-const loading = ref(false)
-const result = ref(null)
 const actionLoading = ref(null)
 const actionResults = ref({})
-const approvalVisible = ref(false)
-const approvalAction = ref(null)
 const actionRecords = ref({ items: [], total: 0, page: 1, page_size: 20 })
 const actionRecordLoading = ref(false)
+const stream = useAgentStreamStore()
 
 const selected = computed(() => agents.value.find((item) => item.key === selectedKey.value))
+const loading = computed(() => stream.isRunning)
+const result = computed(() => stream.result)
+const activeRun = computed(() => stream.run)
+const actionRecordMap = computed(() =>
+  Object.fromEntries((actionRecords.value.items ?? []).map((action) => [action.id, action])),
+)
 const proposedActions = computed(() =>
   (result.value?.steps ?? [])
     .filter((step) => step.tool_name === 'create_action_proposal' && step.result?.action_no)
-    .map((step) => actionResults.value[step.result.id] ?? step.result),
+    .map((step) => resolvedAction(step.result)),
 )
 
 function chooseAgent(agent) {
   selectedKey.value = agent.key
-  result.value = null
-  actionResults.value = {}
-  approvalAction.value = null
-  approvalVisible.value = false
+  if (!loading.value) {
+    stream.clear()
+    actionResults.value = {}
+  }
   question.value = agent.sample_questions?.[0] ?? ''
+}
+
+function resolvedAction(action) {
+  return actionResults.value[action.id] ?? actionRecordMap.value[action.id] ?? action
 }
 
 async function confirmAction(action) {
@@ -93,20 +107,14 @@ function actionImpact(action) {
     job_hold: '解除当前资源占用，任务保留在真实排队队列，恢复前不会自动起调。',
     job_resume: '重新校验资源池余量，占用 GPU/CPU 并进入运行中。',
     job_migrate: '解除当前池的排队关系，迁移到目标池，校验余量后在目标池运行。',
+    alert_report_reject: '报障进入驳回状态，不创建正式告警。',
+    alert_report_triage: '使用核实的设备与故障现象创建正式告警，进入告警处置流程。',
+    alert_resolve: '仅在有真实处置依据时关闭告警，并记录验证结果。',
+    capacity_request: '只创建扩容申请单，不会直接扩容资源池或上架服务器。',
+    reconciliation_ticket: '只创建对账异常单，不会修改订单金额或退款结果。',
+    shift_handover: '保存 Dify 生成的交接正文与待办，不会关闭告警或修改任务。',
   }
   return impacts[action?.action_type] ?? '将修改对应业务记录，请核对目标和参数。'
-}
-
-function openApproval(action) {
-  approvalAction.value = action
-  approvalVisible.value = true
-}
-
-function proposedFromRun(run) {
-  return (run?.steps ?? [])
-    .filter((step) => step.tool_name === 'create_action_proposal' && step.result?.action_no)
-    .map((step) => actionResults.value[step.result.id] ?? step.result)
-    .filter((action) => action.status === 'pending_confirmation')
 }
 
 async function loadActionRecords(page = 1) {
@@ -133,30 +141,112 @@ async function loadCatalog() {
 async function runAgent() {
   const text = question.value.trim()
   if (!text || !selected.value) return
-  loading.value = true
-  result.value = null
-  try {
-    result.value = await agentApi.run(selected.value.key, { question: text, top_k: 5 })
-    const pending = proposedFromRun(result.value)
-    if (pending.length) openApproval(pending[0])
-    if (result.value.status === 'stopped') {
-      ElMessage.warning('Agent 已按执行边界停止')
-    }
-  } catch {
-    // 请求层已经展示后端返回的具体原因
-  } finally {
-    loading.value = false
+  actionResults.value = {}
+  const started = await stream.start({
+    agentKey: selected.value.key,
+    agentName: selected.value.name,
+    architecture: selected.value.architecture,
+    question: text,
+  })
+  if (!started) {
+    ElMessage.warning('上一轮 Agent 还在执行，请等它结束或先停止')
+    return
   }
+  await loadActionRecords()
+  if (stream.run?.status === 'stopped') {
+    ElMessage.warning('Agent 已按执行边界停止')
+  } else if (stream.run?.status === 'failed') {
+    ElMessage.error(stream.run.error || 'Agent 执行失败')
+  }
+}
+
+function stopAgent() {
+  stream.stop()
+}
+
+function statusLabel(status) {
+  return (
+    {
+      running: '执行中',
+      succeeded: '已完成',
+      failed: '执行失败',
+      stopped: '已停止',
+    }[status] ?? status
+  )
+}
+
+function statusType(status) {
+  if (status === 'succeeded') return 'success'
+  if (status === 'failed') return 'danger'
+  if (status === 'stopped') return 'info'
+  return 'warning'
 }
 
 function stepIcon(step) {
   if (step.kind === 'route') return '↗'
   if (step.kind === 'plan') return '≡'
   if (step.kind === 'tool_call') return '⚙'
-  if (step.kind === 'tool_result') return step.success ? '✓' : '!'
+  if (step.kind === 'tool_result') {
+    if (!step.success) return '!'
+    return step.result?.status === 'pending_confirmation' ? '○' : '✓'
+  }
   if (step.kind === 'replan') return '↻'
+  if (step.kind === 'decision') return '◇'
+  if (step.kind === 'observe') return '✓'
   if (step.kind === 'final') return '■'
   return '·'
+}
+
+function stepLabel(step) {
+  if (step.kind === 'tool_call') return '模型决策'
+  if (step.kind === 'tool_result') {
+    if (!step.success) return '执行失败'
+    return step.result?.status === 'pending_confirmation' ? '待确认' : '执行成功'
+  }
+  if (step.kind === 'route') return '模型路由'
+  if (step.kind === 'plan') return '计划生成'
+  if (step.kind === 'replan') return '调整计划'
+  if (step.kind === 'decision') return '模型决策'
+  if (step.kind === 'observe') return '业务观测'
+  if (step.kind === 'final') return '执行结束'
+  return step.kind
+}
+
+function stepTone(step) {
+  if (step.kind === 'tool_result' && !step.success) return 'danger'
+  if (step.kind === 'tool_result' && step.result?.status === 'pending_confirmation') return 'warning'
+  if (step.kind === 'tool_result' || step.kind === 'observe') return 'success'
+  if (step.kind === 'final') return 'primary'
+  return 'muted'
+}
+
+function compactJson(value, maxLength = 260) {
+  if (value === null || value === undefined) return ''
+  const text = JSON.stringify(value)
+  return text.length > maxLength ? `${text.slice(0, maxLength)}…` : text
+}
+
+function stepSummary(step) {
+  if (step.error_message) return step.error_message
+  if (step.kind === 'final') return 'Agent 已生成最终答复，真实结果与停止原因见上方'
+  if (step.kind === 'tool_call') {
+    return `模型选择调用 ${step.tool_name}，参数由模型根据当前任务生成`
+  }
+  if (step.kind === 'tool_result' && step.success) {
+    if (step.result?.action_no) {
+      return `已生成处置单 ${step.result.action_no}，尚需人工确认后才执行`
+    }
+    if (step.result?.retrieval) return `混合检索返回 ${step.result.retrieval.length} 条资料`
+    if (Array.isArray(step.result?.items)) return `返回 ${step.result.items.length} 条真实业务记录`
+    if (step.result?.job_no && step.result?.status) {
+      return `任务 ${step.result.job_no} 当前状态：${step.result.status}`
+    }
+  }
+  return step.detail || ''
+}
+
+function shouldShowStep(step) {
+  return step.kind !== 'final' && !(step.kind === 'observe' && step.node === 'inspect')
 }
 
 function pretty(value) {
@@ -234,58 +324,48 @@ onMounted(() => {
         />
         <div class="run-row">
           <span>硬边界：最多 5 次工具调用，失败和超时会如实终止。</span>
-          <el-button type="primary" :loading="loading" :disabled="!question.trim()" @click="runAgent">
-            执行 Agent
-          </el-button>
+          <div class="run-row__buttons">
+            <el-button v-if="loading" @click="stopAgent">停止执行</el-button>
+            <el-button
+              type="primary"
+              :loading="loading"
+              :disabled="loading || !question.trim()"
+              @click="runAgent"
+            >
+              {{ loading ? '执行中' : '执行 Agent' }}
+            </el-button>
+          </div>
         </div>
       </div>
     </PageCard>
 
-    <PageCard v-if="result" title="执行结果" :subtitle="`Run #${result.id} · Trace ${result.trace_id}`">
+    <PageCard
+      v-if="result"
+      :title="`${activeRun?.agentName || selected?.name || 'Agent'} · 执行结果`"
+      :subtitle="`Run #${result.id ?? '创建中'} · Trace ${result.trace_id || '连接中'}`"
+    >
+      <template #extra>
+        <el-button v-if="loading" @click="stopAgent">停止执行</el-button>
+      </template>
       <div class="result-meta">
-        <el-tag :type="result.status === 'succeeded' ? 'success' : 'warning'">
-          {{ result.status }}
+        <el-tag :type="statusType(result.status)">
+          {{ statusLabel(result.status) }}
         </el-tag>
         <el-tag effect="plain">工具 {{ result.tool_call_count }} 次</el-tag>
         <el-tag v-if="result.route_skill" effect="plain">Skill {{ result.route_skill }}</el-tag>
         <el-tag v-if="result.replan_count" effect="plain">重规划 {{ result.replan_count }} 次</el-tag>
+        <el-tag v-if="result.stop_reason" effect="plain">结束原因 {{ result.stop_reason }}</el-tag>
       </div>
 
       <div class="agent-output">
-        <MarkdownLite :text="result.final_answer || result.error_message || '没有最终答复'" />
-      </div>
-
-      <div v-if="proposedActions.length" class="action-list">
-        <div class="action-list__title">Agent 已完成判断，以下业务动作等待管理员确认</div>
-        <article v-for="action in proposedActions" :key="action.id" class="action-card">
-          <div class="action-card__head">
-            <div>
-              <strong>{{ actionLabel(action) }}</strong>
-              <p>{{ action.action_no }} · {{ action.summary }}</p>
-            </div>
-            <el-tag :type="action.status === 'succeeded' ? 'success' : action.status === 'submitted' ? 'primary' : action.status === 'rejected' ? 'info' : 'warning'">
-              {{ action.status }}
-            </el-tag>
-          </div>
-          <p>{{ action.reason }}</p>
-          <pre>{{ pretty(action.payload) }}</pre>
-          <div v-if="action.result" class="action-card__result">
-            <strong>{{ action.result.business_status || action.result.status }}</strong>
-            <pre>{{ pretty(action.result) }}</pre>
-          </div>
-          <div v-if="action.verification" class="action-card__verify">
-            执行后验证：{{ action.verification.verified ? '通过' : '未通过' }}
-            <pre>{{ pretty(action.verification) }}</pre>
-          </div>
-          <div v-if="action.status === 'pending_confirmation'" class="action-card__buttons">
-            <el-button type="primary" :loading="actionLoading === action.id" @click="openApproval(action)">
-              查看并确认
-            </el-button>
-            <el-button :loading="actionLoading === action.id" @click="rejectAction(action)">
-              撤销
-            </el-button>
-          </div>
-        </article>
+        <div v-if="loading && !result.final_answer" class="running-answer">
+          <span class="running-answer__pulse" />
+          Agent 正在执行工具与知识检索，执行轨迹会在下方实时出现；此时可以切换 Agent 或查看处置单台账。
+        </div>
+        <MarkdownLite
+          v-else
+          :text="result.final_answer || result.error_message || '没有最终答复'"
+        />
       </div>
 
       <div v-if="result.citations?.length" class="citation-list">
@@ -299,30 +379,116 @@ onMounted(() => {
           </span>
         </el-tag>
       </div>
+    </PageCard>
 
-      <el-collapse class="step-collapse">
-        <el-collapse-item title="查看工具选择与执行步骤" name="steps">
-          <div class="step-list">
-            <div v-for="step in result.steps" :key="step.id" class="step-item">
-              <span class="step-item__icon" :class="{ 'step-item__icon--bad': step.success === false }">
-                {{ stepIcon(step) }}
-              </span>
-              <div class="step-item__body">
-                <div class="step-item__head">
-                  <strong>{{ step.kind }}</strong>
-                  <span v-if="step.node">节点 {{ step.node }}</span>
-                  <span v-if="step.tool_name">工具 {{ step.tool_name }}</span>
-                  <span v-if="step.elapsed_ms !== null">{{ step.elapsed_ms }} ms</span>
-                </div>
-                <p v-if="step.detail">{{ step.detail }}</p>
-                <pre v-if="step.arguments">{{ pretty(step.arguments) }}</pre>
-                <pre v-if="step.result" class="step-item__result">{{ pretty(step.result) }}</pre>
-                <p v-if="step.error_message" class="step-item__error">{{ step.error_message }}</p>
-              </div>
-            </div>
+    <PageCard
+      v-if="result"
+      title="执行轨迹与人工确认"
+      subtitle="展示模型可观察的选工具、参数、真实结果与停止原因，不展示内部思维过程"
+    >
+      <div v-if="result.steps?.length" class="execution-trace">
+        <article
+          v-for="step in result.steps.filter(shouldShowStep)"
+          :key="step.id ?? step.seq"
+          class="trace-node"
+          :class="`trace-node--${stepTone(step)}`"
+        >
+          <div class="trace-node__rail">
+            <span class="trace-node__dot">{{ stepIcon(step) }}</span>
           </div>
-        </el-collapse-item>
-      </el-collapse>
+          <div class="trace-node__body">
+            <div class="trace-node__head">
+              <el-tag size="small" effect="plain" :class="`trace-kind trace-kind--${stepTone(step)}`">
+                {{ stepLabel(step) }}
+              </el-tag>
+              <code v-if="step.tool_name">{{ step.tool_name }}</code>
+              <span v-if="step.node">节点 {{ step.node }}</span>
+              <span v-if="step.elapsed_ms !== null && step.elapsed_ms !== undefined">
+                {{ step.elapsed_ms }} ms
+              </span>
+              <span>#{{ step.seq }}</span>
+            </div>
+            <p v-if="stepSummary(step)" class="trace-node__summary">{{ stepSummary(step) }}</p>
+            <div v-if="step.arguments" class="trace-node__command">
+              <code>{{ compactJson(step.arguments) }}</code>
+            </div>
+            <el-collapse v-if="step.result" class="trace-node__result">
+              <el-collapse-item title="查看工具原始返回" :name="`result-${step.seq}`">
+                <pre>{{ pretty(step.result) }}</pre>
+              </el-collapse-item>
+            </el-collapse>
+            <p v-if="step.error_message" class="trace-node__error">{{ step.error_message }}</p>
+          </div>
+        </article>
+      </div>
+      <div v-else class="trace-empty">
+        <span class="running-answer__pulse" />
+        {{
+          loading
+            ? '正在等待第一个可观察步骤…'
+            : result.status === 'succeeded'
+              ? '本次任务无需工具调用，模型已直接完成回答。'
+              : '本次运行没有可展示的执行步骤'
+        }}
+      </div>
+
+      <div v-if="loading" class="trace-live-hint">
+        轨迹按事件实时增长；连接断开、工具失败或达到 5 次上限时，本轮会如实停止。
+      </div>
+
+      <section v-if="proposedActions.length" class="confirmation-zone">
+        <div class="confirmation-zone__title">
+          <div>
+            <strong>人工确认</strong>
+            <p>以下动作只创建了处置单，尚未修改业务数据。管理员确认后系统才会执行并回查验证。</p>
+          </div>
+          <el-tag type="warning" effect="dark">需要管理员决策</el-tag>
+        </div>
+        <article v-for="action in proposedActions" :key="action.id" class="action-card">
+          <div class="action-card__head">
+            <div>
+              <strong>{{ actionLabel(action) }}</strong>
+              <p>{{ action.action_no }} · {{ action.summary }}</p>
+            </div>
+            <el-tag :type="actionStatusType(action.status)">
+              {{ ACTION_STATUS_LABELS[action.status] ?? action.status }}
+            </el-tag>
+          </div>
+          <div class="action-impact">
+            <span>影响范围</span>
+            <strong>{{ actionImpact(action) }}</strong>
+          </div>
+          <p>{{ action.reason }}</p>
+          <el-collapse>
+            <el-collapse-item title="查看完整动作参数" name="payload">
+              <pre>{{ pretty(action.payload) }}</pre>
+            </el-collapse-item>
+          </el-collapse>
+          <div v-if="action.result" class="action-card__result">
+            <strong>{{ action.result.business_status || action.result.status }}</strong>
+            <pre>{{ pretty(action.result) }}</pre>
+          </div>
+          <div v-if="action.verification" class="action-card__verify">
+            执行后验证：{{ action.verification.verified ? '通过' : '未通过' }}
+            <pre>{{ pretty(action.verification) }}</pre>
+          </div>
+          <div v-if="action.status === 'pending_confirmation'" class="action-card__buttons">
+            <el-button
+              type="primary"
+              :loading="actionLoading === action.id"
+              @click="confirmAction(action)"
+            >
+              确认执行并验证
+            </el-button>
+            <el-button :loading="actionLoading === action.id" @click="rejectAction(action)">
+              撤销，不修改业务数据
+            </el-button>
+          </div>
+        </article>
+      </section>
+      <div v-else-if="result.status === 'succeeded' && !loading" class="no-confirmation">
+        本次任务没有产生需要人工确认的写操作。
+      </div>
     </PageCard>
 
     <PageCard
@@ -392,57 +558,6 @@ onMounted(() => {
       />
     </PageCard>
 
-    <el-dialog
-      v-model="approvalVisible"
-      title="Agent 请求管理员确认"
-      width="680px"
-      :close-on-click-modal="false"
-    >
-      <template v-if="approvalAction">
-        <el-alert
-          type="warning"
-          :closable="false"
-          show-icon
-          title="Agent 已完成真实数据判断，但尚未修改业务数据。"
-          :description="`处置单 ${approvalAction.action_no}`"
-        />
-        <div class="approval-detail">
-          <div>
-            <span>建议动作</span>
-            <strong>{{ actionLabel(approvalAction) }}</strong>
-          </div>
-          <div>
-            <span>影响范围</span>
-            <strong>{{ actionImpact(approvalAction) }}</strong>
-          </div>
-          <div>
-            <span>判断摘要</span>
-            <strong>{{ approvalAction.summary }}</strong>
-          </div>
-          <div>
-            <span>判断依据</span>
-            <strong>{{ approvalAction.reason }}</strong>
-          </div>
-        </div>
-        <el-collapse>
-          <el-collapse-item title="查看工具生成的完整参数" name="payload">
-            <pre class="approval-payload">{{ pretty(approvalAction.payload) }}</pre>
-          </el-collapse-item>
-        </el-collapse>
-      </template>
-      <template #footer>
-        <el-button :loading="actionLoading === approvalAction?.id" @click="rejectAction(approvalAction)">
-          不执行
-        </el-button>
-        <el-button
-          type="primary"
-          :loading="actionLoading === approvalAction?.id"
-          @click="confirmAction(approvalAction)"
-        >
-          确认执行并验证
-        </el-button>
-      </template>
-    </el-dialog>
   </div>
 </template>
 
@@ -500,8 +615,7 @@ onMounted(() => {
 
 .agent-workbench__head,
 .run-row,
-.result-meta,
-.step-item__head {
+.result-meta {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
@@ -675,6 +789,12 @@ onMounted(() => {
   font-size: 13px;
 }
 
+.run-row__buttons {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
 .result-meta {
   justify-content: flex-start;
 }
@@ -684,9 +804,44 @@ onMounted(() => {
   line-height: 1.8;
 }
 
+.running-answer {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 13px 15px;
+  color: var(--el-text-color-regular);
+  background: var(--el-color-primary-light-9);
+  border: 1px solid var(--el-color-primary-light-7);
+  border-radius: 9px;
+}
+
+.running-answer__pulse {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  background: var(--el-color-primary);
+  border-radius: 50%;
+  box-shadow: 0 0 0 0 rgb(64 158 255 / 45%);
+  animation: agent-pulse 1.5s infinite;
+}
+
+@keyframes agent-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgb(64 158 255 / 42%);
+  }
+
+  70% {
+    box-shadow: 0 0 0 8px rgb(64 158 255 / 0%);
+  }
+
+  100% {
+    box-shadow: 0 0 0 0 rgb(64 158 255 / 0%);
+  }
+}
+
 .citation-list {
   align-items: center;
-  margin-bottom: 18px;
+  margin-top: 18px;
 }
 
 .citation-list__title {
@@ -700,57 +855,219 @@ onMounted(() => {
   font-size: 11px;
 }
 
-.step-list {
+.execution-trace {
   display: grid;
-  gap: 12px;
+  gap: 0;
 }
 
-.step-item {
+.trace-node {
   display: grid;
-  grid-template-columns: 30px 1fr;
-  gap: 10px;
+  grid-template-columns: 42px minmax(0, 1fr);
+  min-width: 0;
 }
 
-.step-item__icon {
+.trace-node__rail {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.trace-node__rail::after {
+  position: absolute;
+  top: 34px;
+  bottom: -2px;
+  left: 20px;
+  width: 2px;
+  content: '';
+  background: var(--el-border-color-lighter);
+}
+
+.trace-node:last-child .trace-node__rail::after {
+  display: none;
+}
+
+.trace-node__dot {
+  z-index: 1;
   display: grid;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   place-items: center;
-  color: var(--el-color-success);
-  background: var(--el-color-success-light-9);
+  color: var(--el-text-color-secondary);
+  background: var(--el-fill-color);
+  border: 1px solid var(--el-border-color-lighter);
   border-radius: 50%;
 }
 
-.step-item__icon--bad {
+.trace-node--success .trace-node__dot {
+  color: var(--el-color-success);
+  background: var(--el-color-success-light-9);
+  border-color: var(--el-color-success-light-5);
+}
+
+.trace-node--warning .trace-node__dot {
+  color: var(--el-color-warning-dark-2);
+  background: var(--el-color-warning-light-9);
+  border-color: var(--el-color-warning-light-5);
+}
+
+.trace-node--danger .trace-node__dot {
   color: var(--el-color-danger);
   background: var(--el-color-danger-light-9);
+  border-color: var(--el-color-danger-light-5);
 }
 
-.step-item__body {
+.trace-node--primary .trace-node__dot {
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+  border-color: var(--el-color-primary-light-5);
+}
+
+.trace-node__body {
   min-width: 0;
-  padding: 12px;
-  background: var(--el-fill-color-lighter);
-  border-radius: 8px;
+  padding: 0 0 22px 8px;
 }
 
-.step-item__head {
-  justify-content: flex-start;
+.trace-node__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  align-items: center;
+  min-height: 30px;
   color: var(--el-text-color-secondary);
   font-size: 12px;
 }
 
-.step-item pre {
+.trace-node__head code {
+  color: var(--el-text-color-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.trace-node__summary {
+  margin: 7px 0 0;
+  color: var(--el-text-color-regular);
+  line-height: 1.65;
+}
+
+.trace-node__command {
+  margin-top: 8px;
+  padding: 8px 10px;
+  overflow: hidden;
+  color: var(--el-text-color-regular);
+  background: var(--el-fill-color-light);
+  border-left: 3px solid var(--el-border-color);
+  border-radius: 5px;
+}
+
+.trace-node__command code {
+  display: block;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trace-node__result {
+  margin-top: 6px;
+}
+
+.trace-node__result pre,
+.action-card pre {
   max-height: 220px;
-  padding: 10px;
+  margin: 6px 0 0;
   overflow: auto;
   font-size: 12px;
   white-space: pre-wrap;
-  background: var(--el-bg-color);
-  border-radius: 6px;
 }
 
-.step-item__error {
+.trace-node__error {
+  margin: 7px 0 0;
   color: var(--el-color-danger);
+  font-size: 13px;
+}
+
+.trace-kind--muted {
+  color: var(--el-text-color-secondary);
+}
+
+.trace-kind--success {
+  color: var(--el-color-success);
+}
+
+.trace-kind--warning {
+  color: var(--el-color-warning-dark-2);
+}
+
+.trace-kind--danger {
+  color: var(--el-color-danger);
+}
+
+.trace-kind--primary {
+  color: var(--el-color-primary);
+}
+
+.trace-empty {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 16px;
+  color: var(--el-text-color-secondary);
+  background: var(--el-fill-color-lighter);
+  border-radius: 8px;
+}
+
+.trace-live-hint {
+  margin-top: 4px;
+  padding: 9px 12px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  background: var(--el-fill-color-lighter);
+  border-radius: 7px;
+}
+
+.confirmation-zone {
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.confirmation-zone__title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.confirmation-zone__title p {
+  margin: 5px 0 0;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
+.action-impact {
+  display: grid;
+  grid-template-columns: 70px 1fr;
+  gap: 10px;
+  padding: 9px 11px;
+  background: rgb(255 255 255 / 62%);
+  border-radius: 7px;
+}
+
+.action-impact span {
+  color: var(--el-text-color-secondary);
+}
+
+.no-confirmation {
+  margin-top: 18px;
+  padding: 12px 14px;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  background: var(--el-fill-color-lighter);
+  border-radius: 8px;
 }
 
 @media (max-width: 900px) {
@@ -760,6 +1077,19 @@ onMounted(() => {
 
   .skill-card-grid {
     grid-template-columns: 1fr;
+  }
+
+  .trace-node {
+    grid-template-columns: 34px minmax(0, 1fr);
+  }
+
+  .trace-node__rail::after {
+    left: 16px;
+  }
+
+  .trace-node__dot {
+    width: 28px;
+    height: 28px;
   }
 }
 </style>

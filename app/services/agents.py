@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
@@ -26,6 +28,9 @@ from app.schemas.agent import AgentInfo, AgentRunIn, AgentRunOut, AgentRunPage, 
 from app.services.agent_platform import AgentPlatformService
 from app.services.kb import KbService
 from app.services.kb_llm import LlmClient
+
+RunStartedCallback = Callable[[AgentRun], Awaitable[None]]
+RunStepCallback = Callable[[AgentStep], Awaitable[None]]
 
 
 def _trace_inputs(inputs: dict[str, Any]) -> dict[str, Any]:
@@ -53,6 +58,15 @@ class AgentService:
     def list_agents(self, user: User) -> list[AgentInfo]:
         return available_agents(user.role)
 
+    def assert_can_run(self, agent_key: str, user: User) -> AgentInfo:
+        """在发送 SSE 响应头之前完成 Agent 存在性与角色权限校验。"""
+        agent_info = AGENTS.get(agent_key)
+        if agent_info is None:
+            raise NotFoundError("Agent")
+        if user.role not in agent_info.roles:
+            raise PermissionDeniedError("当前角色无权使用该 Agent")
+        return agent_info
+
     @traceable(name="agent_run", run_type="chain", process_inputs=_trace_inputs)
     async def run(
         self,
@@ -61,13 +75,12 @@ class AgentService:
         user: User,
         access_token: str,
         trace_id: str,
+        *,
+        on_started: RunStartedCallback | None = None,
+        on_step: RunStepCallback | None = None,
     ) -> AgentRunOut:
         configure_langsmith()
-        agent_info = AGENTS.get(agent_key)
-        if agent_info is None:
-            raise NotFoundError("Agent")
-        if user.role not in agent_info.roles:
-            raise PermissionDeniedError("当前角色无权使用该 Agent")
+        agent_info = self.assert_can_run(agent_key, user)
         run = await self._uow.agent_runs.add(
             AgentRun(
                 user_id=user.id,
@@ -81,7 +94,9 @@ class AgentService:
             )
         )
         await self._uow.commit()
-        sink = DatabaseStepSink(self._uow, run)
+        if on_started is not None:
+            await on_started(run)
+        sink = DatabaseStepSink(self._uow, run, on_step=on_step)
         budget = RunBudget(
             max_tool_calls=settings.agent_max_tool_calls,
             max_replans=settings.agent_max_replans,
@@ -141,6 +156,14 @@ class AgentService:
                 )
             else:
                 raise NotFoundError("Agent")
+        except asyncio.CancelledError:
+            await self._fail_run(
+                run,
+                budget,
+                "stream_cancelled",
+                "客户端已断开，本次 Agent 执行停止，未把未完成结果当作成功",
+            )
+            raise
         except PermissionError as exc:
             await self._fail_run(run, budget, "permission_denied", str(exc))
             raise PermissionDeniedError(str(exc)) from exc

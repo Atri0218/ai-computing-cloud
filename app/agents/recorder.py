@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
@@ -44,9 +45,16 @@ def redact_json(value: Any, *, depth: int = 0) -> Any:
 class DatabaseStepSink(StepSink):
     """按顺序写入 t_agent_step，并逐条提交。"""
 
-    def __init__(self, uow: UnitOfWork, run: AgentRun) -> None:
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        run: AgentRun,
+        *,
+        on_step: Callable[[AgentStep], Awaitable[None]] | None = None,
+    ) -> None:
         self._uow = uow
         self._run = run
+        self._on_step = on_step
         self._seq = 0
 
     async def emit(
@@ -64,7 +72,7 @@ class DatabaseStepSink(StepSink):
         detail: str | None = None,
     ) -> None:
         self._seq += 1
-        await self._uow.agent_steps.add(
+        step = await self._uow.agent_steps.add(
             AgentStep(
                 run_id=self._run.id,
                 seq=self._seq,
@@ -81,6 +89,10 @@ class DatabaseStepSink(StepSink):
             )
         )
         await self._uow.commit()
+        # SSE 只在步骤已经落库后广播：前端看到的轨迹与事后审计记录来自同一行，
+        # 不能出现页面“执行成功”但数据库没有证据的两套事实。
+        if self._on_step is not None:
+            await self._on_step(step)
 
 
 async def finish_run(
