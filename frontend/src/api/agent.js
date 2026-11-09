@@ -17,6 +17,9 @@ export const agentApi = {
   pendingActions() {
     return http.get('/agent-actions/pending')
   },
+  actions(params) {
+    return http.get('/agent-actions', params)
+  },
   confirmAction(id, actionNo) {
     return http.post(`/agent-actions/${id}/confirm`, {
       action_no: actionNo,

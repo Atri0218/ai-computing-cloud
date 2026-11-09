@@ -547,6 +547,7 @@ def test_action_and_mcp_routes_are_exposed() -> None:
 
     assert "/api/v1/agent-actions/{action_id}/confirm" in paths
     assert "/api/v1/agent-actions/{action_id}/reject" in paths
+    assert "/api/v1/agent-actions" in paths
     assert "/api/v1/agent-tools/action-proposals" in paths
     assert "/api/v1/agents/{agent_key}/runs" in paths
 

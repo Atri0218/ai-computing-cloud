@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
+from app.core.pagination import PaginationParams
 from app.db.uow import UnitOfWork
 from app.exceptions import (
     BusinessValidationError,
@@ -18,6 +19,7 @@ from app.models.user import User
 from app.schemas.agent import AgentActionOut, AgentActionProposalIn
 from app.schemas.alert import AlertHandleIn
 from app.schemas.alert_report import AlertReportRejectIn, AlertReportTriageIn
+from app.schemas.common import Page
 from app.schemas.job import JobHoldIn, JobMigrateIn
 from app.services.alert import AlertService
 from app.services.alert_report import AlertReportService
@@ -202,7 +204,39 @@ class AgentActionService:
             order_by="-id",
             limit=50,
         )
+        await self._expire_rows(rows)
         return [AgentActionOut.model_validate(row) for row in rows]
+
+    async def list_actions(
+        self,
+        pagination: PaginationParams,
+        *,
+        user: User,
+        status: str | None = None,
+    ) -> Page[AgentActionOut]:
+        rows, total = await self._uow.agent_actions.paginate(
+            filters={"requested_by": user.id, "status": status},
+            offset=pagination.offset,
+            limit=pagination.page_size,
+            order_by="-id",
+        )
+        await self._expire_rows(rows)
+        return Page[AgentActionOut](
+            items=[AgentActionOut.model_validate(row) for row in rows],
+            total=total,
+            page=pagination.page,
+            page_size=pagination.page_size,
+        )
+
+    async def _expire_rows(self, rows: list[AgentAction]) -> None:
+        changed = False
+        now = datetime.now()
+        for row in rows:
+            if row.status == "pending_confirmation" and row.confirmation_expires_at <= now:
+                row.status = "expired"
+                changed = True
+        if changed:
+            await self._uow.commit()
 
     async def _get_owned(self, action_id: int, user_id: int) -> AgentAction:
         action = await self._uow.agent_actions.get_owned(action_id, user_id)

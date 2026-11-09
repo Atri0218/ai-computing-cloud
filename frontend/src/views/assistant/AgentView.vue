@@ -18,6 +18,15 @@ const ACTION_LABELS = {
   job_resume: '恢复任务调度',
   job_migrate: '迁移到其他资源池并恢复',
 }
+const ACTION_STATUS_LABELS = {
+  pending_confirmation: '待确认',
+  executing: '执行中',
+  submitted: '已提交',
+  succeeded: '已完成',
+  rejected: '已撤销',
+  failed: '失败',
+  expired: '已过期',
+}
 
 const agents = ref([])
 const selectedKey = ref('')
@@ -28,6 +37,8 @@ const actionLoading = ref(null)
 const actionResults = ref({})
 const approvalVisible = ref(false)
 const approvalAction = ref(null)
+const actionRecords = ref({ items: [], total: 0, page: 1, page_size: 20 })
+const actionRecordLoading = ref(false)
 
 const selected = computed(() => agents.value.find((item) => item.key === selectedKey.value))
 const proposedActions = computed(() =>
@@ -52,6 +63,7 @@ async function confirmAction(action) {
     actionResults.value = { ...actionResults.value, [action.id]: updated }
     ElMessage.success(`${updated.action_no} 已执行并完成结果验证`)
     approvalVisible.value = false
+    await loadActionRecords()
   } finally {
     actionLoading.value = null
   }
@@ -64,6 +76,7 @@ async function rejectAction(action) {
     actionResults.value = { ...actionResults.value, [action.id]: updated }
     ElMessage.info('已撤销该处置动作，未修改业务数据')
     approvalVisible.value = false
+    await loadActionRecords()
   } finally {
     actionLoading.value = null
   }
@@ -94,6 +107,22 @@ function proposedFromRun(run) {
     .filter((step) => step.tool_name === 'create_action_proposal' && step.result?.action_no)
     .map((step) => actionResults.value[step.result.id] ?? step.result)
     .filter((action) => action.status === 'pending_confirmation')
+}
+
+async function loadActionRecords(page = 1) {
+  actionRecordLoading.value = true
+  try {
+    actionRecords.value = await agentApi.actions({ page, page_size: 20 })
+  } finally {
+    actionRecordLoading.value = false
+  }
+}
+
+function actionStatusType(status) {
+  if (['succeeded', 'submitted'].includes(status)) return 'success'
+  if (status === 'failed') return 'danger'
+  if (['rejected', 'expired'].includes(status)) return 'info'
+  return 'warning'
 }
 
 async function loadCatalog() {
@@ -135,7 +164,10 @@ function pretty(value) {
   return JSON.stringify(value, null, 2)
 }
 
-onMounted(loadCatalog)
+onMounted(() => {
+  loadCatalog()
+  loadActionRecords()
+})
 </script>
 
 <template>
@@ -283,6 +315,73 @@ onMounted(loadCatalog)
           </div>
         </el-collapse-item>
       </el-collapse>
+    </PageCard>
+
+    <PageCard
+      title="Agent 处置单台账"
+      subtitle="扩容申请、对账异常单、值班交接单以及任务/告警动作都在这里追踪"
+    >
+      <template #extra>
+        <el-button :loading="actionRecordLoading" @click="loadActionRecords(actionRecords.page)">
+          刷新
+        </el-button>
+      </template>
+      <el-table v-loading="actionRecordLoading" :data="actionRecords.items" border stripe>
+        <el-table-column type="expand">
+          <template #default="{ row }">
+            <div class="record-detail">
+              <p><strong>判断摘要：</strong>{{ row.summary }}</p>
+              <p><strong>判断依据：</strong>{{ row.reason }}</p>
+              <p><strong>动作参数：</strong></p>
+              <pre>{{ pretty(row.payload) }}</pre>
+              <template v-if="row.result">
+                <p><strong>真实执行结果：</strong></p>
+                <pre>{{ pretty(row.result) }}</pre>
+              </template>
+              <template v-if="row.verification">
+                <p><strong>执行后验证：</strong></p>
+                <pre>{{ pretty(row.verification) }}</pre>
+              </template>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="action_no" label="处置单号" min-width="190" />
+        <el-table-column label="业务动作" min-width="150">
+          <template #default="{ row }">{{ actionLabel(row) }}</template>
+        </el-table-column>
+        <el-table-column label="业务单据" min-width="150">
+          <template #default="{ row }">
+            {{ row.result?.document_type ?? row.summary }}
+          </template>
+        </el-table-column>
+        <el-table-column label="业务状态" min-width="170">
+          <template #default="{ row }">
+            {{ row.result?.business_status ?? '-' }}
+          </template>
+        </el-table-column>
+        <el-table-column label="处置状态" width="110">
+          <template #default="{ row }">
+            <el-tag :type="actionStatusType(row.status)">
+              {{ ACTION_STATUS_LABELS[row.status] ?? row.status }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="创建时间" min-width="170">
+          <template #default="{ row }">
+            {{ new Date(row.created_at).toLocaleString('zh-CN', { hour12: false }) }}
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-if="!actionRecords.items.length" description="还没有 Agent 处置单" />
+      <el-pagination
+        v-if="actionRecords.total > actionRecords.page_size"
+        v-model:current-page="actionRecords.page"
+        :page-size="actionRecords.page_size"
+        :total="actionRecords.total"
+        layout="total, prev, pager, next"
+        class="record-pager"
+        @current-change="loadActionRecords"
+      />
     </PageCard>
 
     <el-dialog
@@ -482,6 +581,24 @@ onMounted(loadCatalog)
   overflow: auto;
   font-size: 12px;
   white-space: pre-wrap;
+}
+
+.record-detail {
+  padding: 8px 16px;
+}
+
+.record-detail pre {
+  max-height: 220px;
+  padding: 10px;
+  overflow: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
+  background: var(--el-fill-color-light);
+}
+
+.record-pager {
+  margin-top: 16px;
+  justify-content: flex-end;
 }
 
 .action-card pre {

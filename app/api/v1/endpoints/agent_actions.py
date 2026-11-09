@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
-from app.api.deps import AgentActionServiceDep, CurrentUser, require_permissions
+from app.api.deps import AgentActionServiceDep, CurrentUser, PaginationDep, require_permissions
 from app.core.response import UnifiedApiRoute
 from app.schemas.agent import (
     AgentActionConfirmIn,
     AgentActionOut,
     AgentActionRejectIn,
 )
+from app.schemas.common import Page
 
 router = APIRouter(
     prefix="/agent-actions",
@@ -26,6 +27,16 @@ async def pending_actions(
     user: CurrentUser,
 ) -> list[AgentActionOut]:
     return await service.list_pending(user=user)
+
+
+@router.get("", response_model=Page[AgentActionOut], summary="我的 Agent 处置单台账")
+async def list_actions(
+    pagination: PaginationDep,
+    service: AgentActionServiceDep,
+    user: CurrentUser,
+    status: str | None = Query(default=None),
+) -> Page[AgentActionOut]:
+    return await service.list_actions(pagination, user=user, status=status)
 
 
 @router.post(
