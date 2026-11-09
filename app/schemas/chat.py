@@ -29,6 +29,10 @@ class ChatCitation(AppBaseModel):
     page_no: int | None = None
     section_title: str | None = None
     similarity: float | None = None
+    keyword_score: float | None = None
+    vector_rank: int | None = None
+    keyword_rank: int | None = None
+    rrf_score: float | None = None
 
 
 class ChatSessionOut(ORMModel):

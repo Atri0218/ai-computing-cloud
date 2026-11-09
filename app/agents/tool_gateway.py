@@ -298,14 +298,33 @@ class ToolGateway:
                     "page_no": hit.page_no,
                     "section_title": hit.section_title,
                     "similarity": round(hit.similarity, 4),
+                    "keyword_score": getattr(hit, "keyword_score", None),
+                    "vector_rank": getattr(hit, "vector_rank", None),
+                    "keyword_rank": getattr(hit, "keyword_rank", None),
+                    "rrf_score": round(getattr(hit, "rrf_score", 0.0), 8),
                 }
             )
+        scoped_hits = [hit for hit, _ in scoped]
+        retrieval_trace = [
+            {
+                "ref_no": index,
+                "chunk_id": hit.chunk_id,
+                "document_id": hit.document_id,
+                "document_name": names.get(hit.document_id),
+                "vector_rank": getattr(hit, "vector_rank", None),
+                "keyword_rank": getattr(hit, "keyword_rank", None),
+                "rrf_score": round(getattr(hit, "rrf_score", 0.0), 8),
+            }
+            for index, hit in enumerate(scoped_hits, start=1)
+        ]
         return ToolObservation(
             tool_name="search_knowledge",
             data={
                 "query": query,
                 "scope": self._scope,
                 "context": build_context(references),
+                "retrieval_mode": settings.kb_retrieval_mode,
+                "retrieval": retrieval_trace,
                 "instruction": "RAG 已调用一次；不要更换 query 重复检索，使用本结果继续下一步。",
             },
             citations=citations,

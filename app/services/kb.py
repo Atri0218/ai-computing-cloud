@@ -54,8 +54,9 @@ from app.schemas.kb import (
 from app.services.kb_chunking import SUPPORTED_SUFFIXES, Chunk, chunk_document, chunk_quality
 from app.services.kb_embedding import EmbeddingClient
 from app.services.kb_guard import sanitize_answer
+from app.services.kb_hybrid import Bm25LexicalStore, rrf_fuse
 from app.services.kb_llm import LlmClient, Reference, build_context, build_messages
-from app.services.kb_vector_store import ChromaVectorStore, chunk_id_of
+from app.services.kb_vector_store import ChromaVectorStore, VectorHit, chunk_id_of
 
 logger = get_logger("kb")
 
@@ -110,6 +111,7 @@ class KbService:
         embedder: EmbeddingClient | None = None,
         store: ChromaVectorStore | None = None,
         llm: LlmClient | None = None,
+        lexical_store: Bm25LexicalStore | None = None,
     ) -> None:
         self._uow = uow
         self._embedder = embedder or EmbeddingClient()
@@ -117,6 +119,7 @@ class KbService:
         # "查询用另一个模型"这类错误就失去了存在的可能
         self._store = store or ChromaVectorStore(model=self._embedder.model)
         self._llm = llm or LlmClient()
+        self._lexical_store = lexical_store or Bm25LexicalStore()
 
     # ------------------------------ 入库 ------------------------------
     async def ingest(self, payload: KbIngestIn, *, user_id: int | None = None) -> KbIngestOut:
@@ -365,7 +368,7 @@ class KbService:
 
     # ------------------------------ 检索 ------------------------------
     async def search(self, payload: KbSearchIn) -> KbSearchOut:
-        """问题 → 向量 → Chroma 余弦最近邻 → 带出处的命中列表。"""
+        """问题 → 向量/BM25 候选 → RRF 融合 → 带出处和两路排名的命中列表。"""
         hits, names = await self.retrieve(payload.query, payload.top_k, payload.document_id)
         return KbSearchOut(
             query=payload.query,
@@ -378,6 +381,10 @@ class KbService:
                     chunk_index=hit.chunk_index,
                     text=hit.text,
                     similarity=hit.similarity,
+                    keyword_score=hit.keyword_score,
+                    vector_rank=hit.vector_rank,
+                    keyword_rank=hit.keyword_rank,
+                    rrf_score=hit.rrf_score,
                     page_no=hit.page_no,
                     section_title=hit.section_title,
                 )
@@ -387,20 +394,80 @@ class KbService:
 
     async def retrieve(
         self, query: str, top_k: int, document_id: int | None
-    ) -> tuple[list, dict[int, str]]:
+    ) -> tuple[list[VectorHit], dict[int, str]]:
         """召回并剔除孤块。search、ask 与 chat 共用，避免各链路的过滤规则自行漂移。
 
         对外公开是因为对话助手必须用同一个模型、同一套过滤做检索：
         复制一份检索逻辑就等于允许"知识库能查到、聊天查不到"这种差异存在。
         """
-        query_vector = await self._embedder.embed_one(query)
-        hits = await self._store.search(query_vector, top_k=top_k, document_id=document_id)
-        if not hits:
+        mode = settings.kb_retrieval_mode.strip().lower()
+        if mode not in {"vector", "keyword", "hybrid"}:
+            raise BusinessValidationError(f"未知 RAG 检索模式：{mode}")
+
+        vector_hits: list[VectorHit] = []
+        keyword_hits: list[VectorHit] = []
+        if mode in {"vector", "hybrid"}:
+            candidate_k = (
+                min(settings.kb_max_top_k, max(top_k, settings.kb_vector_candidates))
+                if mode == "hybrid"
+                else top_k
+            )
+            query_vector = await self._embedder.embed_one(query)
+            vector_hits = await self._store.search(
+                query_vector,
+                top_k=candidate_k,
+                document_id=document_id,
+            )
+        if mode in {"keyword", "hybrid"}:
+            candidate_k = (
+                min(settings.kb_max_top_k, max(top_k, settings.kb_keyword_candidates))
+                if mode == "hybrid"
+                else top_k
+            )
+            keyword_hits = await self._lexical_store.search(
+                self._uow,
+                query,
+                top_k=candidate_k,
+                document_id=document_id,
+            )
+
+        candidates = [*vector_hits, *keyword_hits]
+        if not candidates:
             return [], {}
-        names = await self._uow.kb_documents.names_by_ids({hit.document_id for hit in hits})
+        names = await self._uow.kb_documents.names_by_ids({hit.document_id for hit in candidates})
         # 台账里查不到的命中必须丢弃：那是一条已被删除、但向量还残留在库里的孤块，
         # 把"已删除文档"的内容检索出来给大模型，等于绕过了数据的生命周期。
-        return [hit for hit in hits if hit.document_id in names], names
+        vector_hits = [hit for hit in vector_hits if hit.document_id in names]
+        keyword_hits = [hit for hit in keyword_hits if hit.document_id in names]
+        if mode == "vector":
+            hits = [
+                VectorHit(
+                    chunk_id=hit.chunk_id,
+                    document_id=hit.document_id,
+                    chunk_index=hit.chunk_index,
+                    text=hit.text,
+                    similarity=hit.similarity,
+                    page_no=hit.page_no,
+                    section_title=hit.section_title,
+                    vector_rank=rank,
+                )
+                for rank, hit in enumerate(vector_hits[:top_k], start=1)
+            ]
+        elif mode == "keyword":
+            hits = rrf_fuse(
+                [],
+                keyword_hits,
+                top_k=top_k,
+                rrf_k=settings.kb_rrf_k,
+            )
+        else:
+            hits = rrf_fuse(
+                vector_hits,
+                keyword_hits,
+                top_k=top_k,
+                rrf_k=settings.kb_rrf_k,
+            )
+        return hits, names
 
     # ------------------------------ 问答（RAG 生成端） ------------------------------
     async def ask(self, payload: KbAskIn) -> KbAskOut:
@@ -445,6 +512,10 @@ class KbService:
                     page_no=hit.page_no,
                     section_title=hit.section_title,
                     similarity=hit.similarity,
+                    keyword_score=hit.keyword_score,
+                    vector_rank=hit.vector_rank,
+                    keyword_rank=hit.keyword_rank,
+                    rrf_score=hit.rrf_score,
                 )
                 for ref, hit in zip(references, hits, strict=True)
             ],

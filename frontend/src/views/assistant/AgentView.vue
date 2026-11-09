@@ -252,6 +252,11 @@ onMounted(loadCatalog)
         <span class="citation-list__title">知识库出处</span>
         <el-tag v-for="cite in result.citations" :key="`${cite.chunk_id}-${cite.ref_no}`" effect="plain">
           [{{ cite.ref_no }}] {{ cite.document_name }} · {{ cite.section_title || cite.chunk_id }}
+          <span class="citation-list__ranks">
+            · 向量 {{ cite.vector_rank ? `#${cite.vector_rank}` : '-' }}
+            · BM25 {{ cite.keyword_rank ? `#${cite.keyword_rank}` : '-' }}
+            · RRF {{ Number(cite.rrf_score ?? 0).toFixed(6) }}
+          </span>
         </el-tag>
       </div>
 
@@ -518,6 +523,12 @@ onMounted(loadCatalog)
 .citation-list__title {
   font-size: 13px;
   color: var(--el-text-color-secondary);
+}
+
+.citation-list__ranks {
+  margin-left: 6px;
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
 }
 
 .step-list {

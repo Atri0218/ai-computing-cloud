@@ -38,6 +38,7 @@ from app.services.kb_chunking import (
 )
 from app.services.kb_embedding import EmbeddingClient
 from app.services.kb_guard import API_MARKER, MENU_MARKER, SIZE_MARKER, sanitize_answer
+from app.services.kb_hybrid import Bm25LexicalStore, rrf_fuse, tokenize
 from app.services.kb_llm import (
     REWRITE_HISTORY_MESSAGES,
     REWRITE_MAX_LEN,
@@ -53,6 +54,99 @@ from app.services.kb_llm import (
 from app.services.kb_vector_store import ChromaVectorStore, VectorHit
 
 # ---------------------------------------------------------------- 清洗与分块
+
+
+def test_hybrid_tokenizer_keeps_exact_job_and_device_tokens() -> None:
+    tokens = tokenize("查询 JOB20261109C95BB1 在 GPU-A02 上的告警规则")
+
+    assert "job20261109c95bb1" in tokens
+    assert "gpu-a02" in tokens
+    assert "告警" in tokens
+
+
+def test_rrf_fuses_rankings_and_preserves_both_source_ranks() -> None:
+    vector_only = VectorHit(
+        chunk_id="doc1c0",
+        document_id=1,
+        chunk_index=0,
+        text="语义命中",
+        similarity=0.91,
+    )
+    both = VectorHit(
+        chunk_id="doc2c0",
+        document_id=2,
+        chunk_index=0,
+        text="任务 JOB20261109C95BB1",
+        similarity=0.78,
+    )
+    keyword_only = VectorHit(
+        chunk_id="doc3c0",
+        document_id=3,
+        chunk_index=0,
+        text="设备 GPU-A02",
+        similarity=0.0,
+        keyword_score=3.2,
+    )
+
+    fused = rrf_fuse(
+        [vector_only, both],
+        [keyword_only, both],
+        top_k=3,
+        rrf_k=60,
+    )
+
+    assert fused[0].chunk_id == "doc2c0"
+    assert (fused[0].vector_rank, fused[0].keyword_rank) == (2, 2)
+    assert fused[0].rrf_score > fused[1].rrf_score
+    assert fused[0].text == "任务 JOB20261109C95BB1"
+
+
+class _LexicalRepository:
+    def __init__(self, rows: list[SimpleNamespace]) -> None:
+        self.rows = rows
+
+    async def lexical_signature(self):
+        return tuple((row.id, row.document_id, None) for row in self.rows)
+
+    async def list_for_lexical_index(self):
+        return self.rows
+
+
+async def test_bm25_exact_job_number_ranks_first() -> None:
+    Bm25LexicalStore.clear_cache()
+    uow = SimpleNamespace(
+        kb_chunks=_LexicalRepository(
+            [
+                SimpleNamespace(
+                    id=1,
+                    document_id=1,
+                    chunk_index=0,
+                    content="任务排队时可以先检查资源池余量。",
+                    page_no=None,
+                    section_title="调度",
+                ),
+                SimpleNamespace(
+                    id=2,
+                    document_id=1,
+                    chunk_index=1,
+                    content="任务 JOB20261109C95BB1 当前处于暂停调度状态。",
+                    page_no=None,
+                    section_title="任务状态",
+                ),
+            ]
+        )
+    )
+
+    hits = await Bm25LexicalStore().search(
+        uow,
+        "JOB20261109C95BB1",
+        top_k=2,
+    )
+
+    assert hits
+    assert hits[0].chunk_id == "doc1c1"
+    assert hits[0].keyword_rank == 1
+    assert hits[0].keyword_score and hits[0].keyword_score > 0
 
 
 def test_normalize_glyphs_fixes_kangxi_radicals_but_keeps_chinese_punctuation() -> None:

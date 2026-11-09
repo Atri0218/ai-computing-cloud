@@ -36,6 +36,21 @@ class KbChunkRepository(BaseRepository[KbChunk]):
         )
         return list((await self._session.scalars(stmt)).all())
 
+    async def list_for_lexical_index(self) -> list[KbChunk]:
+        """按稳定顺序读取全部分块，用于构建进程内 BM25 索引。"""
+        stmt = select(self.model).order_by(self.model.document_id, self.model.chunk_index)
+        return list((await self._session.scalars(stmt)).all())
+
+    async def lexical_signature(self) -> tuple[tuple[int, int | None, object], ...]:
+        """低成本缓存签名：分块新增、删除、替换或更新都会触发重建。"""
+        stmt = select(
+            self.model.id,
+            self.model.document_id,
+            self.model.updated_at,
+        ).order_by(self.model.id)
+        rows = await self._session.execute(stmt)
+        return tuple((int(row[0]), int(row[1]), row[2]) for row in rows.all())
+
     async def delete_by_document(self, document_id: int) -> None:
         await self._session.execute(delete(self.model).where(self.model.document_id == document_id))
 

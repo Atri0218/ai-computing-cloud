@@ -136,6 +136,10 @@ class KbSearchHitOut(AppBaseModel):
     chunk_index: int
     text: str
     similarity: float
+    keyword_score: float | None = None
+    vector_rank: int | None = Field(default=None, description="向量召回原始排名")
+    keyword_rank: int | None = Field(default=None, description="BM25 原始排名")
+    rrf_score: float = Field(default=0.0, description="RRF 融合分数")
     page_no: int | None = None
     section_title: str | None = None
 
@@ -169,6 +173,10 @@ class KbAskReferenceOut(AppBaseModel):
     page_no: int | None = None
     section_title: str | None = None
     similarity: float
+    keyword_score: float | None = None
+    vector_rank: int | None = None
+    keyword_rank: int | None = None
+    rrf_score: float = 0.0
 
 
 class KbAskOut(AppBaseModel):

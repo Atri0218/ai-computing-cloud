@@ -124,6 +124,11 @@ class Settings(BaseSettings):
     chunk_overlap: int = 80
     kb_top_k: int = 5
     kb_max_top_k: int = 20
+    # RAG 检索策略：vector 仅向量、keyword 仅 BM25、hybrid 使用 RRF 融合两路排名。
+    kb_retrieval_mode: str = "hybrid"
+    kb_vector_candidates: int = Field(default=20, ge=1, le=100)
+    kb_keyword_candidates: int = Field(default=20, ge=1, le=100)
+    kb_rrf_k: int = Field(default=60, ge=1, le=1000)
 
     # ---------- 大模型生成（阿里云百炼，OpenAI 兼容 /chat/completions）----------
     # 密钥只从 .env 读，不给默认值：缺失时 ask() 直接 503 报"未配置密钥"，

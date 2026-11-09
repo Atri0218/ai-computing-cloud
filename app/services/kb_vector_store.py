@@ -75,6 +75,10 @@ class VectorHit:
     similarity: float
     page_no: int | None = None
     section_title: str | None = None
+    keyword_score: float | None = None
+    vector_rank: int | None = None
+    keyword_rank: int | None = None
+    rrf_score: float = 0.0
 
 
 @dataclass(frozen=True)

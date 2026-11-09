@@ -13,6 +13,7 @@ dependencies = [
     "chromadb>=1.5.9",
     "fastapi>=0.115.0",          # Web 框架（含 Pydantic v2 支持）
     "httpx>=0.28.1",
+    "jieba>=0.42.1",
     "langgraph>=1.2.20",
     "langsmith>=0.14.17",
     "mcp>=2.3.0",
@@ -24,6 +25,7 @@ dependencies = [
     "pymysql>=1.1.0",
     "pypdf>=6.21.1",
     "python-multipart>=0.0.32",
+    "rank-bm25>=0.2.2",
     "sqlalchemy[asyncio]>=2.0.36", # ORM 2.0 风格（Mapped/mapped_column）
     # exception_handlers.py 直接捕获 starlette 的 HTTPException：
     # FastAPI 的是其子类，只注册 FastAPI 版本会漏掉路由未匹配时 Starlette 自己抛的 404。
