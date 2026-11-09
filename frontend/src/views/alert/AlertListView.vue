@@ -352,6 +352,13 @@ onMounted(() => {
     </PageCard>
 
     <el-dialog v-model="triageDialog" title="分诊报障" width="520px">
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="客户看不到具体设备。请运维结合内部台账、监控或日志认定设备；无法核实时不要猜测。"
+        style="margin-bottom: var(--acc-gap-base)"
+      />
       <el-form label-width="88px">
         <el-form-item label="任务">
           <!-- 客户描述只是现象，分诊时要连着任务编号一起看，否则判完不知道对应哪条报障 -->
