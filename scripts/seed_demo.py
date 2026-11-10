@@ -76,6 +76,10 @@ POOLS = [
     ("POOL-GPU-A", "GPU 训练池 A", "hybrid", 64, 1024),
     ("POOL-GPU-B", "GPU 推理池 B", "hybrid", 32, 512),
     ("POOL-CPU-C", "CPU 数据池 C", "cpu", 0, 2048),
+    # 容量预测现场演示：A 的容量较紧，B 的容量充足，用于同一条预测路径展示
+    # “建议扩容”和“暂不扩容”两种业务结论。两个池不参与后续固定配额分配。
+    ("POOL-FORECAST-EXPAND", "容量预测演示池 A（预计扩容）", "hybrid", 32, 512),
+    ("POOL-FORECAST-SUFFICIENT", "容量预测演示池 B（容量充足）", "hybrid", 128, 2048),
 ]
 # 池下标 / 客户下标 / GPU / CPU。allocate_quota 占住的余量不会自动释放，
 # 所以只占小头，给后面的任务留出可提交的空间。
