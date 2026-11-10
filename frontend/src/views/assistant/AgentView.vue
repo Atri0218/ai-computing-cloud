@@ -2,6 +2,7 @@
 import { ElMessage } from 'element-plus'
 import { computed, onMounted, ref } from 'vue'
 
+import AgentArchitectureFlow from '@/components/AgentArchitectureFlow.vue'
 import MarkdownLite from '@/components/MarkdownLite.vue'
 import PageCard from '@/components/PageCard.vue'
 import { agentApi } from '@/api'
@@ -48,6 +49,9 @@ const selected = computed(() => agents.value.find((item) => item.key === selecte
 const loading = computed(() => stream.isRunning)
 const result = computed(() => stream.result)
 const activeRun = computed(() => stream.run)
+const resultAgent = computed(() =>
+  agents.value.find((agent) => agent.key === result.value?.agent_key),
+)
 const actionRecordMap = computed(() =>
   Object.fromEntries((actionRecords.value.items ?? []).map((action) => [action.id, action])),
 )
@@ -76,7 +80,6 @@ async function confirmAction(action) {
     const updated = await agentApi.confirmAction(action.id, action.action_no)
     actionResults.value = { ...actionResults.value, [action.id]: updated }
     ElMessage.success(`${updated.action_no} 已执行并完成结果验证`)
-    approvalVisible.value = false
     await loadActionRecords()
   } finally {
     actionLoading.value = null
@@ -89,7 +92,6 @@ async function rejectAction(action) {
     const updated = await agentApi.rejectAction(action.id, action.action_no)
     actionResults.value = { ...actionResults.value, [action.id]: updated }
     ElMessage.info('已撤销该处置动作，未修改业务数据')
-    approvalVisible.value = false
     await loadActionRecords()
   } finally {
     actionLoading.value = null
@@ -246,7 +248,10 @@ function stepSummary(step) {
 }
 
 function shouldShowStep(step) {
-  return step.kind !== 'final' && !(step.kind === 'observe' && step.node === 'inspect')
+  return (
+    !['final', 'graph_node'].includes(step.kind) &&
+    !(step.kind === 'observe' && step.node === 'inspect')
+  )
 }
 
 function pretty(value) {
@@ -351,6 +356,7 @@ onMounted(() => {
         <el-tag :type="statusType(result.status)">
           {{ statusLabel(result.status) }}
         </el-tag>
+        <el-tag effect="plain">{{ ARCH_LABELS[result.architecture] }}</el-tag>
         <el-tag effect="plain">工具 {{ result.tool_call_count }} 次</el-tag>
         <el-tag v-if="result.route_skill" effect="plain">Skill {{ result.route_skill }}</el-tag>
         <el-tag v-if="result.replan_count" effect="plain">重规划 {{ result.replan_count }} 次</el-tag>
@@ -386,6 +392,14 @@ onMounted(() => {
       title="执行轨迹与人工确认"
       subtitle="展示模型可观察的选工具、参数、真实结果与停止原因，不展示内部思维过程"
     >
+      <AgentArchitectureFlow
+        :architecture="result.architecture"
+        :status="result.status"
+        :steps="result.steps"
+        :skills="resultAgent?.skills ?? []"
+        :route-skill="result.route_skill ?? ''"
+      />
+
       <div v-if="result.steps?.length" class="execution-trace">
         <article
           v-for="step in result.steps.filter(shouldShowStep)"

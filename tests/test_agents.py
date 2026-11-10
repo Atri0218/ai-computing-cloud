@@ -478,12 +478,13 @@ class ScriptedAlertModel:
 async def test_langgraph_alert_closure_inspects_rag_and_proposes_confirmation() -> None:
     budget = RunBudget(max_tool_calls=5, max_replans=1)
     gateway = FakeAlertGateway(budget)
+    sink = MemorySink()
     agent = AlertClosureAgent(
         llm=ScriptedAlertModel(),
         kb=FakeKb(),
         context=context(),
         budget=budget,
-        sink=MemorySink(),
+        sink=sink,
         gateway=gateway,
     )
 
@@ -501,6 +502,21 @@ async def test_langgraph_alert_closure_inspects_rag_and_proposes_confirmation() 
     assert gateway.calls[-1][1]["target_ref"] == "12"
     assert gateway.calls[-1][1]["payload"]["device_id"] == 6
     assert "ACT20261108ALERT001" in result.answer
+    graph_events = [event for event in sink.events if event.get("kind") == "graph_node"]
+    assert {event.get("node") for event in graph_events} == {
+        "plan",
+        "execute",
+        "replan",
+        "assess",
+        "propose",
+        "summarize",
+    }
+    assert any(
+        event.get("node") == "replan"
+        and isinstance(event.get("result"), dict)
+        and event["result"].get("phase") == "completed"
+        for event in graph_events
+    )
 
 
 class LowConfidenceRouterModel:

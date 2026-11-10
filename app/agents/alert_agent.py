@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -110,6 +111,16 @@ class AlertState(TypedDict, total=False):
     error_code: str | None
 
 
+GRAPH_NODE_META = {
+    "plan": ("规划", "由 Planner 拆出真实业务检查与 RAG 步骤"),
+    "execute": ("执行", "逐个读取报障、任务、设备和规则事实"),
+    "replan": ("重规划", "根据前序真实结果补充依赖查询"),
+    "assess": ("评估", "依据观测与 RAG 决定驳回、转告警或关闭"),
+    "propose": ("提议", "创建待人工确认的告警闭环处置单"),
+    "summarize": ("汇总", "结合真实事实和处置单生成最终答复"),
+}
+
+
 class AlertClosureAgent:
     key = "alert"
     architecture = "plan_execute"
@@ -142,12 +153,12 @@ class AlertClosureAgent:
 
     def _build_graph(self):
         graph = StateGraph(AlertState)
-        graph.add_node("plan", self._plan)
-        graph.add_node("execute", self._execute)
-        graph.add_node("replan", self._replan)
-        graph.add_node("assess", self._assess)
-        graph.add_node("propose", self._propose)
-        graph.add_node("summarize", self._summarize)
+        graph.add_node("plan", self._traced_node("plan", self._plan))
+        graph.add_node("execute", self._traced_node("execute", self._execute))
+        graph.add_node("replan", self._traced_node("replan", self._replan))
+        graph.add_node("assess", self._traced_node("assess", self._assess))
+        graph.add_node("propose", self._traced_node("propose", self._propose))
+        graph.add_node("summarize", self._traced_node("summarize", self._summarize))
         graph.add_edge(START, "plan")
         graph.add_edge("plan", "execute")
         graph.add_conditional_edges(
@@ -164,6 +175,53 @@ class AlertClosureAgent:
         graph.add_edge("propose", "summarize")
         graph.add_edge("summarize", END)
         return graph.compile()
+
+    def _traced_node(
+        self,
+        name: str,
+        handler: Callable[[AlertState], Awaitable[AlertState]],
+    ) -> Callable[[AlertState], Awaitable[AlertState]]:
+        """把 LangGraph 节点生命周期作为可观察步骤推送。
+
+        只记录节点开始、完成、变更字段和失败，不记录模型内部思维过程。前端据此
+        实时点亮 Plan → Execute → Replan → Assess → Propose → Summarize 图。
+        """
+        label, description = GRAPH_NODE_META[name]
+
+        async def traced(state: AlertState) -> AlertState:
+            await self._sink.emit(
+                kind="graph_node",
+                node=name,
+                result={"phase": "started", "label": label},
+                detail=f"LangGraph 进入 {label} 节点：{description}",
+            )
+            try:
+                update = await handler(state)
+            except Exception as exc:
+                await self._sink.emit(
+                    kind="graph_node",
+                    node=name,
+                    result={"phase": "failed", "label": label},
+                    success=False,
+                    error_code="graph_node_failed",
+                    error_message=str(exc)[:512],
+                    detail=f"LangGraph {label} 节点执行失败，后续步骤不会伪装成功",
+                )
+                raise
+            await self._sink.emit(
+                kind="graph_node",
+                node=name,
+                result={
+                    "phase": "completed",
+                    "label": label,
+                    "changed_fields": sorted(str(key) for key in update),
+                },
+                success=True,
+                detail=f"LangGraph 完成 {label} 节点",
+            )
+            return update
+
+        return traced
 
     async def run(self, question: str) -> AgentExecutionResult:
         state = await self._graph.ainvoke(
