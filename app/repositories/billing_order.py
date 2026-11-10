@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.sql import ColumnElement
@@ -150,3 +151,42 @@ class BillingOrderRepository(BaseRepository[BillingOrder]):
             "unpaid_amount": Decimal(unpaid or 0),
             "order_count": int(count or 0),
         }
+
+    async def list_capacity_forecast_rows(
+        self,
+        *,
+        pool_id: int,
+        start_at: datetime,
+        end_at: datetime,
+    ) -> list[dict[str, Any]]:
+        """取容量预测所需的最小订单与任务字段。
+
+        订单金额不能直接说明需要多少 GPU，因此通过 ``job_id`` 关联任务，读取申请卡数、
+        时长和资源池。这里只返回最小字段，避免把完整账单明细送进 Agent 上下文。
+        """
+        stmt = (
+            select(
+                BillingOrder.id.label("order_id"),
+                BillingOrder.created_at.label("demand_at"),
+                BillingOrder.source.label("order_source"),
+                BillingOrder.status.label("order_status"),
+                BillingOrder.total_amount.label("order_amount"),
+                ComputeJob.id.label("job_id"),
+                ComputeJob.job_no,
+                ComputeJob.gpu_num,
+                ComputeJob.cpu_num,
+                ComputeJob.start_time,
+                ComputeJob.end_time,
+                ComputeJob.time_limit_minutes,
+                ComputeJob.status.label("job_status"),
+            )
+            .join(ComputeJob, BillingOrder.job_id == ComputeJob.id)
+            .where(
+                ComputeJob.pool_id == pool_id,
+                BillingOrder.created_at >= start_at,
+                BillingOrder.created_at < end_at,
+            )
+            .order_by(BillingOrder.created_at, BillingOrder.id)
+        )
+        result = await self._session.execute(stmt)
+        return [dict(row._mapping) for row in result.all()]

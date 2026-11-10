@@ -92,6 +92,12 @@ class PoolStatusArgs(AppBaseModel):
     )
 
 
+class CapacityForecastArgs(AppBaseModel):
+    pool_id: int = Field(ge=1, description="需要预测容量的真实资源池 ID")
+    history_days: int = Field(default=30, ge=7, le=90, description="历史订单分析窗口天数")
+    horizon_days: int = Field(default=7, ge=1, le=30, description="未来需求预测天数")
+
+
 class DifyReportArgs(AppBaseModel):
     facts: dict[str, object] = Field(description="已经由真实业务工具取得的月报事实")
     focus: str = Field(default="运营概况与异常说明", max_length=200)
@@ -222,6 +228,16 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         source="mcp",
         timeout_seconds=settings.agent_tool_timeout_seconds,
     ),
+    "forecast_capacity_demand": ToolSpec(
+        name="forecast_capacity_demand",
+        description=(
+            "基于最近历史订单关联任务的 GPU 数和运行时长，预测资源池未来并发 GPU 峰值。"
+            "结果包含趋势、置信度、模拟数据声明和预测依据；模型不得自行心算替代该工具。"
+        ),
+        args_model=CapacityForecastArgs,
+        source="mcp",
+        timeout_seconds=settings.agent_tool_timeout_seconds,
+    ),
     "get_alert_summary": ToolSpec(
         name="get_alert_summary",
         description="查询指定自然月的真实告警数量、级别分布和未闭环告警。",
@@ -322,6 +338,7 @@ TOOL_ALLOWLISTS: dict[str, frozenset[str]] = {
     "capacity_action": frozenset(
         {
             "search_knowledge",
+            "forecast_capacity_demand",
             "get_pool_status",
             "create_action_proposal",
         }

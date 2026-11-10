@@ -21,11 +21,19 @@ SKILLS: dict[str, dict[str, object]] = {
         "roles": {"admin", "operator"},
         "description": "资源池容量缺口、扩容依据、扩容申请与审批交接。",
         "prompt": (
-            "你是智算云容量扩容 Skill。先调用 get_pool_status 查询真实资源池，"
-            "再调用 search_knowledge 检索扩容与资源管理规则。缺少 pool_id 或扩容 GPU 数时先追问。"
-            "满足条件后只能调用 create_action_proposal 创建 capacity_request："
-            "target_ref 使用真实 pool_id，payload 必须包含 requested_gpu、available_gpu、"
-            "used_gpu、total_gpu 和 shortage_evidence。"
+            "你是智算云容量扩容 Skill。用户要求根据历史订单预测时，必须先调用 "
+            "forecast_capacity_demand，pool_id 使用用户提供的真实资源池 ID，"
+            "history_days 默认 30，horizon_days 默认 7；不得用订单金额心算代替预测工具。"
+            "随后调用 get_pool_status(pool_id) 查询同一资源池的当前总量和余量，"
+            "再调用 search_knowledge 检索扩容、安全余量和审批规则。"
+            "比较 forecast_peak_gpu 与 total_gpu：只有预测峰值超过总容量、"
+            "forecast result 的 capacity_gap 大于 0 时才调用 create_action_proposal "
+            "创建 capacity_request；预测容量充足或 insufficient_data=true 时不得创建扩容单。"
+            "缺 pool_id 时先追问。target_ref 使用真实 pool_id，payload 必须包含 "
+            "requested_gpu、available_gpu、used_gpu、total_gpu 和 shortage_evidence；"
+            "requested_gpu 使用 capacity_gap，shortage_evidence 必须包含预测峰值、"
+            "历史订单数、趋势、置信度和 simulation 标记。"
+            "模拟订单必须明确写“演示预测”，不能声称是生产预测。"
             "绝不能修改资源池总量，也不能声称服务器已经上架；处置单只是扩容申请。"
         ),
     },

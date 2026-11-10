@@ -157,6 +157,25 @@ async def get_pool_status(
 
 
 @mcp.tool()
+async def forecast_capacity_demand(
+    pool_id: int,
+    ctx: Context[Any, Any],
+    history_days: int = 30,
+    horizon_days: int = 7,
+) -> dict[str, Any]:
+    """基于最近订单关联的算力任务预测资源池未来 GPU 峰值需求。"""
+    return await _backend_get(
+        ctx,
+        "/agent-tools/capacity/forecast",
+        params={
+            "pool_id": pool_id,
+            "history_days": history_days,
+            "horizon_days": horizon_days,
+        },
+    )
+
+
+@mcp.tool()
 async def get_job_type_breakdown(month: str, ctx: Context[Any, Any]) -> dict[str, Any]:
     """查询指定 YYYY-MM 月份训练、推理、数据作业数量及占比。"""
     return await _backend_get(

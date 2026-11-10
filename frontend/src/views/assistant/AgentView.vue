@@ -60,6 +60,17 @@ const proposedActions = computed(() =>
     .filter((step) => step.tool_name === 'create_action_proposal' && step.result?.action_no)
     .map((step) => resolvedAction(step.result)),
 )
+const capacityForecast = computed(() => {
+  const steps = [...(result.value?.steps ?? [])].reverse()
+  return (
+    steps.find(
+      (step) =>
+        step.kind === 'tool_result' &&
+        step.tool_name === 'forecast_capacity_demand' &&
+        step.success,
+    )?.result ?? null
+  )
+})
 
 function chooseAgent(agent) {
   selectedKey.value = agent.key
@@ -235,6 +246,9 @@ function stepSummary(step) {
     return `模型选择调用 ${step.tool_name}，参数由模型根据当前任务生成`
   }
   if (step.kind === 'tool_result' && step.success) {
+    if (step.tool_name === 'forecast_capacity_demand') {
+      return `预测未来 ${step.result?.horizon_days ?? '-'} 天 GPU 峰值为 ${step.result?.forecast_peak_gpu ?? '-'}，置信度 ${step.result?.confidence ?? '-'}`
+    }
     if (step.result?.action_no) {
       return `已生成处置单 ${step.result.action_no}，尚需人工确认后才执行`
     }
@@ -399,6 +413,52 @@ onMounted(() => {
         :skills="resultAgent?.skills ?? []"
         :route-skill="result.route_skill ?? ''"
       />
+
+      <section v-if="capacityForecast" class="forecast-panel">
+        <div class="forecast-panel__head">
+          <div>
+            <strong>订单驱动容量预测</strong>
+            <span>
+              分析 {{ capacityForecast.history_days }} 天订单，预测未来
+              {{ capacityForecast.horizon_days }} 天
+            </span>
+          </div>
+          <div class="forecast-panel__tags">
+            <el-tag size="small" effect="plain">
+              置信度 {{ capacityForecast.confidence }}
+            </el-tag>
+            <el-tag v-if="capacityForecast.simulation" size="small" type="warning" effect="dark">
+              演示数据
+            </el-tag>
+          </div>
+        </div>
+        <div class="forecast-grid">
+          <div>
+            <span>历史订单</span>
+            <strong>{{ capacityForecast.order_count }} 笔</strong>
+          </div>
+          <div>
+            <span>最近周趋势</span>
+            <strong>
+              {{ capacityForecast.weekly_growth_rate >= 0 ? '+' : ''
+              }}{{ (capacityForecast.weekly_growth_rate * 100).toFixed(1) }}%
+            </strong>
+          </div>
+          <div>
+            <span>预测 GPU 峰值</span>
+            <strong>{{ capacityForecast.forecast_peak_gpu }} GPU</strong>
+          </div>
+          <div>
+            <span>当前总容量</span>
+            <strong>{{ capacityForecast.current_total_gpu }} GPU</strong>
+          </div>
+          <div :class="{ 'forecast-gap': capacityForecast.capacity_gap > 0 }">
+            <span>预计容量缺口</span>
+            <strong>{{ capacityForecast.capacity_gap }} GPU</strong>
+          </div>
+        </div>
+        <p class="forecast-disclaimer">{{ capacityForecast.disclaimer }}</p>
+      </section>
 
       <div v-if="result.steps?.length" class="execution-trace">
         <article
@@ -1040,6 +1100,77 @@ onMounted(() => {
   border-radius: 7px;
 }
 
+.forecast-panel {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 20px;
+  padding: 16px;
+  background: linear-gradient(135deg, rgb(230 162 60 / 10%), rgb(64 158 255 / 6%));
+  border: 1px solid var(--el-color-warning-light-5);
+  border-radius: 12px;
+}
+
+.forecast-panel__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.forecast-panel__head > div:first-child {
+  display: grid;
+  gap: 4px;
+}
+
+.forecast-panel__head span,
+.forecast-disclaimer {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.forecast-panel__tags {
+  display: flex;
+  gap: 6px;
+}
+
+.forecast-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.forecast-grid > div {
+  display: grid;
+  gap: 5px;
+  padding: 10px 11px;
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+}
+
+.forecast-grid span {
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+}
+
+.forecast-grid strong {
+  color: var(--el-text-color-primary);
+  font-size: 16px;
+}
+
+.forecast-grid .forecast-gap {
+  border-color: var(--el-color-warning);
+}
+
+.forecast-grid .forecast-gap strong {
+  color: var(--el-color-warning-dark-2);
+}
+
+.forecast-disclaimer {
+  margin: 0;
+}
+
 .confirmation-zone {
   display: grid;
   gap: 12px;
@@ -1091,6 +1222,10 @@ onMounted(() => {
 
   .skill-card-grid {
     grid-template-columns: 1fr;
+  }
+
+  .forecast-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .trace-node {

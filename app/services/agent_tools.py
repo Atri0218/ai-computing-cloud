@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.db.uow import UnitOfWork
 from app.exceptions import BusinessValidationError, NotFoundError, PermissionDeniedError
 from app.models.user import User
+from app.services.capacity_forecast import CapacityForecastService
 
 
 def month_bounds(month: str) -> tuple[date, date]:
@@ -160,6 +161,21 @@ class AgentToolService:
             ],
             "count": len(pools),
         }
+
+    async def capacity_forecast(
+        self,
+        user: User,
+        *,
+        pool_id: int,
+        history_days: int = 30,
+        horizon_days: int = 7,
+    ) -> dict[str, Any]:
+        return await CapacityForecastService(self._uow).forecast(
+            user,
+            pool_id=pool_id,
+            history_days=history_days,
+            horizon_days=horizon_days,
+        )
 
     async def alert_summary(self, user: User, month: str) -> dict[str, Any]:
         if user.role == "customer":

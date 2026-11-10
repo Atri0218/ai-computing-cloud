@@ -73,6 +73,22 @@ async def pool_status(
     return await service.pool_status(pool_code, pool_id)
 
 
+@router.get("/capacity/forecast", summary="基于历史订单预测资源池容量需求（MCP）")
+async def capacity_forecast(
+    service: AgentToolServiceDep,
+    user: CurrentUser,
+    pool_id: int = Query(ge=1),
+    history_days: int = Query(default=30, ge=7, le=90),
+    horizon_days: int = Query(default=7, ge=1, le=30),
+) -> dict[str, Any]:
+    return await service.capacity_forecast(
+        user,
+        pool_id=pool_id,
+        history_days=history_days,
+        horizon_days=horizon_days,
+    )
+
+
 @router.get(
     "/alerts/summary",
     summary="月度告警汇总（MCP）",
