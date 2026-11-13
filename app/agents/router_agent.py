@@ -50,18 +50,20 @@ SKILLS: dict[str, dict[str, object]] = {
             "不得修改订单金额或伪造退款结果。"
         ),
     },
-    "handover": {
-        "name": "值班交接",
+    "green_optimization": {
+        "name": "绿色算力优化",
         "roles": {"admin", "operator"},
-        "description": "未闭环告警、待分诊报障、交接摘要和待办事项。",
+        "description": "资源池利用率、PUE、能耗分析和可下载的资源优化建议书。",
         "prompt": (
-            "你是智算云值班交接 Skill。工具预算固定为 5 次，请严格按以下五次执行："
-            "①list_alerts 查询未闭环告警；②list_alert_reports 查询待分诊报障；"
-            "③search_knowledge 检索告警分诊与交接规则，且只检索一次；"
-            "④run_dify_report_workflow 生成交接正文；⑤create_handover_proposal 创建交接单。"
-            "不得用不同 query 再次检索知识库，否则会挤掉创建处置单的额度。"
-            "create_handover_proposal 会自动绑定刚生成的完整 Dify 正文，"
-            "你只需提供真实班次、摘要、依据和待办。不得声称告警已处理。"
+            "你是智算云绿色算力优化 Skill。工具预算固定为 5 次，请严格按以下五次执行："
+            "①get_pool_status 查询全部资源池的真实 GPU/CPU 利用率和余量；"
+            "②get_energy_summary 查询最近 30 天全数据中心 PUE、能耗和碳排趋势；"
+            "③search_knowledge 检索资源调度、容量利用和能效优化规则，且只检索一次；"
+            "④run_dify_report_workflow 生成优化分析补充；"
+            "⑤create_optimization_proposal 生成 Markdown 格式的资源优化建议书。"
+            "不得用不同 query 再次检索知识库，否则会挤掉生成建议书的额度。"
+            "能效数据是全数据中心口径，不能声称 PUE 属于某个资源池。"
+            "建议必须基于真实利用率和能效结果，不得自动迁移任务或修改资源池。"
         ),
     },
 }
@@ -69,18 +71,21 @@ SKILLS: dict[str, dict[str, object]] = {
 
 ROUTER_PROMPT = """你是智算云运营协同路由器。
 根据用户目标，从给定 Skill 中选一个。只输出 JSON：
-{"skill":"capacity_action|reconciliation|handover","confidence":0到1,"task":"一句话任务摘要"}
+{"skill":"capacity_action|reconciliation|green_optimization","confidence":0到1,"task":"一句话任务摘要"}
 规则：
 1. 不得输出 JSON 以外的文字，不执行工具，不声称已经查询。
 2. 容量不足、申请 GPU/CPU 扩容选择 capacity_action。
 3. 任务金额、订单、退款或结算疑点选择 reconciliation。
-4. 交接班、汇总待办、未闭环告警和待分诊报障选择 handover。
+4. 资源池利用率、PUE、能耗、资源浪费或绿色优化选择 green_optimization。
 5. confidence 低于 0.55 时降低置信度，系统会要求用户澄清。
 """
 
 ROUTER_BUSINESS_PROMPT = """面向智算云运营人员完成真实业务协同。
-进入 Skill 后必须使用真实工具和独立知识库，并以 create_action_proposal 生成待确认处置单。
-不得直接修改业务数据，不得声称处置单已经执行，不得跨 Skill 使用工具或知识范围。"""
+容量扩容和账单对账使用 create_action_proposal 创建待确认处置单；
+绿色算力优化使用 create_optimization_proposal 生成 Markdown 建议书，
+不得自动迁移任务或修改资源池配置。
+进入 Skill 后必须使用真实工具和独立知识库。不得直接修改业务数据，
+不得声称处置单已经执行，不得跨 Skill 使用工具或知识范围。"""
 
 
 class RouterAgent:
@@ -152,7 +157,7 @@ class RouterAgent:
                 status="succeeded",
                 answer=(
                     "我还不能确定应该进入哪个运营 Skill。请说明是"
-                    "“容量扩容”“账单对账”还是“值班交接”。"
+                    "“容量扩容”“账单对账”还是“绿色算力优化”。"
                 ),
                 stop_reason="clarification_required",
                 route_skill=skill,

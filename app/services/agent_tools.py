@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import calendar
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -176,6 +176,54 @@ class AgentToolService:
             history_days=history_days,
             horizon_days=horizon_days,
         )
+
+    async def energy_summary(self, user: User, *, days: int = 30) -> dict[str, Any]:
+        """返回全数据中心能效摘要。
+
+        现有 `t_energy_metric` 是全中心日指标，没有 pool_id，不能把 PUE 归属到某个
+        资源池。工具会明确返回这个限制，避免模型把池利用率与 PUE 强行绑定。
+        """
+        if user.role not in {"admin", "operator"}:
+            raise PermissionDeniedError("只有管理员或运维可以查看能效数据")
+        end = date.today()
+        start = end - timedelta(days=days - 1)
+        metrics = await self._uow.energy_metrics.list_by_range(start, end)
+        if not metrics:
+            return {
+                "available": False,
+                "days": days,
+                "scope": "data_center",
+                "message": "分析窗口内没有能效数据",
+                "limitation": "能效数据缺失，无法评估 PUE 或能耗趋势。",
+            }
+        avg_pue = sum((metric.pue for metric in metrics), Decimal("0")) / len(metrics)
+        total_energy = sum((metric.total_energy for metric in metrics), Decimal("0"))
+        carbon = sum((metric.carbon_emission for metric in metrics), Decimal("0"))
+        latest = metrics[-1]
+        return {
+            "available": True,
+            "days": days,
+            "scope": "data_center",
+            "start_date": metrics[0].record_date.isoformat(),
+            "end_date": latest.record_date.isoformat(),
+            "latest_pue": float(latest.pue),
+            "average_pue": float(avg_pue.quantize(Decimal("0.0001"))),
+            "min_pue": float(min(metric.pue for metric in metrics)),
+            "max_pue": float(max(metric.pue for metric in metrics)),
+            "total_energy_kwh": float(total_energy.quantize(Decimal("0.01"))),
+            "carbon_emission_kg": float(carbon.quantize(Decimal("0.01"))),
+            "trend": [
+                {
+                    "date": metric.record_date.isoformat(),
+                    "pue": float(metric.pue),
+                    "total_energy_kwh": float(metric.total_energy),
+                }
+                for metric in metrics
+            ],
+            "limitation": (
+                "能效指标为全数据中心口径，未按资源池拆分，不能把单池利用率直接归因到 PUE。"
+            ),
+        }
 
     async def alert_summary(self, user: User, month: str) -> dict[str, Any]:
         if user.role == "customer":

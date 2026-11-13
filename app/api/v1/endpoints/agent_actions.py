@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 
 from app.api.deps import AgentActionServiceDep, CurrentUser, PaginationDep, require_permissions
 from app.core.response import UnifiedApiRoute
@@ -37,6 +37,20 @@ async def list_actions(
     status: str | None = Query(default=None),
 ) -> Page[AgentActionOut]:
     return await service.list_actions(pagination, user=user, status=status)
+
+
+@router.get("/{action_id}/document.md", summary="下载 Agent 生成的 Markdown 文档")
+async def download_markdown(
+    action_id: int,
+    service: AgentActionServiceDep,
+    user: CurrentUser,
+) -> Response:
+    filename, content = await service.get_markdown_document(action_id, user=user)
+    return Response(
+        content=content,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.post(

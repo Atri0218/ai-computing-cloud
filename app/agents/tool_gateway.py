@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import datetime
 from typing import Any
 
 from pydantic import ValidationError
@@ -57,6 +58,7 @@ class ToolGateway:
         self._knowledge_enabled = knowledge_enabled
         self._successful_calls: set[str] = set()
         self._last_dify_report: str | None = None
+        self._business_observations: dict[str, Any] = {}
 
     @property
     def allowlist(self) -> frozenset[str]:
@@ -159,28 +161,16 @@ class ToolGateway:
                 observation = await self._search_knowledge(arguments.model_dump())
             elif name == "run_dify_report_workflow":
                 outputs = await self._dify.run_monthly_report(
-                    facts=arguments.model_dump()["facts"],
-                    focus=arguments.model_dump()["focus"],
+                    facts={
+                        "generated_at": datetime.now().isoformat(),
+                        "observations": self._business_observations,
+                    },
+                    focus="绿色算力优化与资源利用分析",
                 )
                 report = str(outputs.get("report") or "")
-                if "交接" in str(arguments.model_dump()["focus"]):
-                    report = report.replace(
-                        "# 智算云月度运营报告",
-                        "# 智算云值班交接报告",
-                        1,
-                    )
-                    report = report.replace(
-                        "**收入数据缺失**，**任务类型结构数据缺失**。",
-                        "",
-                    )
-                    for section in ("收入情况", "任务类型结构"):
-                        report = re.sub(
-                            rf"##\s*\d+\.\s*{section}.*?(?=##\s*\d+\.|\Z)",
-                            "",
-                            report,
-                            flags=re.DOTALL,
-                        )
-                self._last_dify_report = report
+                if not report.strip():
+                    raise ToolExecutionError("dify_empty", "Dify 工作流没有返回报告正文")
+                self._last_dify_report = self._sanitize_dify_report(report)
                 observation = ToolObservation(
                     tool_name=name,
                     data={
@@ -188,29 +178,35 @@ class ToolGateway:
                         "report_chars": len(report),
                         "note": (
                             "完整正文已保存在工具网关；下一步调用 "
-                            "create_handover_proposal 创建交接单"
+                            "create_optimization_proposal 生成 Markdown 建议书"
                         ),
                     },
                 )
-            elif name == "create_handover_proposal":
+            elif name == "create_optimization_proposal":
                 if not self._last_dify_report:
                     raise ToolExecutionError(
                         "dify_report_required",
-                        "没有可绑定的 Dify 交接正文，必须先成功调用 Dify 工作流",
+                        "没有可绑定的 Dify 分析正文，必须先成功调用 Dify 工作流",
                     )
                 args = arguments.model_dump()
+                recommendations = self._optimization_recommendations()
+                args["recommendations"] = recommendations
+                args["reason"] = self._optimization_reason(args["summary"])
+                content = self._build_optimization_markdown(args)
                 data = await self._mcp.call(
                     "create_action_proposal",
                     {
-                        "action_type": "shift_handover",
-                        "target_ref": args["shift"],
+                        "action_type": "resource_optimization",
+                        "target_ref": f"green-{datetime.now():%Y%m%d%H%M%S}",
                         "summary": args["summary"],
                         "reason": args["reason"],
                         "payload": {
-                            "shift": args["shift"],
-                            "todos": args["todos"],
-                            "content": self._last_dify_report,
+                            "title": args["title"],
+                            "recommendations": args["recommendations"],
+                            "content": content,
                             "source": "dify_workflow",
+                            "pools": self._business_observations.get("get_pool_status", {}),
+                            "energy": self._business_observations.get("get_energy_summary", {}),
                         },
                     },
                     extra_headers={
@@ -241,6 +237,12 @@ class ToolGateway:
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         observation.elapsed_ms = elapsed_ms
         self._successful_calls.add(signature)
+        if name not in {
+            "search_knowledge",
+            "run_dify_report_workflow",
+            "create_optimization_proposal",
+        }:
+            self._business_observations[name] = observation.data
         await self._sink.emit(
             kind="tool_result",
             node=self._scope,
@@ -251,6 +253,151 @@ class ToolGateway:
             detail=f"{name} 返回真实结果",
         )
         return observation
+
+    @staticmethod
+    def _markdown_cell(value: object) -> str:
+        return str(value if value is not None else "-").replace("|", "\\|").replace("\n", " ")
+
+    @staticmethod
+    def _sanitize_dify_report(report: str) -> str:
+        """兼容尚未改成绿色优化提示词的 Dify 工作流。
+
+        只保留与资源利用率、能耗和优化相关的分析，删除月度收入等无关章节。
+        待管理员更新 Dify 提示词后，该清洗仍可安全保留。
+        """
+        cleaned = report.replace("智算云月度运营报告", "绿色算力分析补充")
+        cleaned = re.sub(
+            r"###\s*2\.1\s*收入情况.*?(?=###\s*2\.2|\Z)",
+            "",
+            cleaned,
+            flags=re.DOTALL,
+        )
+        cleaned = cleaned.replace("任务类型结构与资源利用率", "资源利用率观察")
+        cleaned = cleaned.replace("收入数据缺失", "")
+        return cleaned.strip()
+
+    def _build_optimization_markdown(self, args: dict[str, Any]) -> str:
+        pools_payload = self._business_observations.get("get_pool_status", {})
+        pools = pools_payload.get("pools", []) if isinstance(pools_payload, dict) else []
+        energy = self._business_observations.get("get_energy_summary", {})
+        pool_rows: list[str] = []
+        for pool in pools:
+            total_gpu = int(pool.get("total_gpu") or 0)
+            used_gpu = int(pool.get("used_gpu") or 0)
+            utilization = round(used_gpu / total_gpu * 100, 2) if total_gpu else 0.0
+            pool_rows.append(
+                "| {code} | {name} | {used}/{total} | {available} | {util:.2f}% |".format(
+                    code=self._markdown_cell(pool.get("pool_code")),
+                    name=self._markdown_cell(pool.get("pool_name")),
+                    used=used_gpu,
+                    total=total_gpu,
+                    available=pool.get("available_gpu", max(0, total_gpu - used_gpu)),
+                    util=utilization,
+                )
+            )
+        if not pool_rows:
+            pool_rows.append("| 数据缺失 | 数据缺失 | 数据缺失 | 数据缺失 | 数据缺失 |")
+
+        energy_lines = [
+            f"- 分析窗口：{energy.get('days', '数据缺失')} 天",
+            f"- 最新 PUE：{energy.get('latest_pue', '数据缺失')}",
+            f"- 平均 PUE：{energy.get('average_pue', '数据缺失')}",
+            f"- 总能耗：{energy.get('total_energy_kwh', '数据缺失')} kWh",
+            f"- 碳排：{energy.get('carbon_emission_kg', '数据缺失')} kg",
+            f"- 口径限制：{energy.get('limitation', '数据缺失')}",
+        ]
+        recommendations = "\n".join(
+            f"{index}. {item}" for index, item in enumerate(args["recommendations"], start=1)
+        )
+        return "\n".join(
+            [
+                f"# {args['title']}",
+                "",
+                f"> 生成时间：{datetime.now():%Y-%m-%d %H:%M:%S}",
+                f"> 处置动作：{args['summary']}",
+                "",
+                "## 结论",
+                "",
+                args["summary"],
+                "",
+                "## 判断依据",
+                "",
+                args["reason"],
+                "",
+                "## 资源池现状",
+                "",
+                "| 资源池编码 | 名称 | GPU 已用/总量 | 可用 GPU | 利用率 |",
+                "| --- | --- | ---: | ---: | ---: |",
+                *pool_rows,
+                "",
+                "## 能效摘要",
+                "",
+                *energy_lines,
+                "",
+                "## 优化建议",
+                "",
+                recommendations,
+                "",
+                "## Dify 分析补充",
+                "",
+                self._last_dify_report or "数据缺失",
+                "",
+                "## 执行边界",
+                "",
+                "本文件由 Agent 基于真实工具结果生成，仅创建待人工确认的资源优化建议单。",
+                "系统没有自动迁移任务、缩减容量或修改任何资源池配置。",
+                "管理员确认前，所有建议均未生效。",
+                "",
+            ]
+        )
+
+    def _optimization_reason(self, summary: str) -> str:
+        pools_payload = self._business_observations.get("get_pool_status", {})
+        energy = self._business_observations.get("get_energy_summary", {})
+        pool_count = len(pools_payload.get("pools", [])) if isinstance(pools_payload, dict) else 0
+        return (
+            f"{summary}。依据为 {pool_count} 个资源池的实时 GPU/CPU 利用率，"
+            f"以及全数据中心 {energy.get('days', '数据缺失')} 天能效趋势："
+            f"最新 PUE {energy.get('latest_pue', '数据缺失')}、"
+            f"平均 PUE {energy.get('average_pue', '数据缺失')}。"
+            "能效为全中心口径，未归因到单个资源池。"
+        )[:2000]
+
+    def _optimization_recommendations(self) -> list[str]:
+        pools_payload = self._business_observations.get("get_pool_status", {})
+        pools = pools_payload.get("pools", []) if isinstance(pools_payload, dict) else []
+        energy = self._business_observations.get("get_energy_summary", {})
+        recommendations: list[str] = []
+        for pool in pools:
+            code = str(pool.get("pool_code") or f"pool-{pool.get('pool_id')}")
+            total_gpu = int(pool.get("total_gpu") or 0)
+            used_gpu = int(pool.get("used_gpu") or 0)
+            if total_gpu and used_gpu > total_gpu:
+                recommendations.append(
+                    f"核对 {code} 的超额占用与计数器异常，确认后再处理缩容或改类型。"
+                )
+                continue
+            utilization = used_gpu / total_gpu * 100 if total_gpu else 0.0
+            if total_gpu and used_gpu == 0:
+                recommendations.append(
+                    f"由运营人员复核 {code} 是否可进入停机、休眠或容量下调流程。"
+                )
+            elif total_gpu and utilization < 30:
+                recommendations.append(f"评估将新增任务优先调度到低利用率的 {code}。")
+            elif total_gpu and utilization >= 80:
+                recommendations.append(f"评估 {code} 的高负载风险，必要时迁移任务或申请扩容。")
+        latest_pue = energy.get("latest_pue")
+        average_pue = energy.get("average_pue")
+        if (
+            isinstance(latest_pue, int | float)
+            and isinstance(average_pue, int | float)
+            and latest_pue > average_pue
+        ):
+            recommendations.append("PUE 最新值高于窗口均值，建议核查制冷与基础设施负载匹配情况。")
+        if not recommendations:
+            recommendations.append("当前未发现明确异常，建议保持利用率和 PUE 持续监控。")
+        recommendations.append("所有迁移、停机或容量调整必须先由管理员复核，本建议书不会自动执行。")
+        return recommendations[:10]
 
     async def _search_knowledge(self, arguments: dict[str, Any]) -> ToolObservation:
         query = str(arguments["query"])

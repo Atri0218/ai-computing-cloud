@@ -89,6 +89,15 @@ async def capacity_forecast(
     )
 
 
+@router.get("/energy/summary", summary="查询全数据中心能效摘要（MCP）")
+async def energy_summary(
+    service: AgentToolServiceDep,
+    user: CurrentUser,
+    days: int = Query(default=30, ge=7, le=90),
+) -> dict[str, Any]:
+    return await service.energy_summary(user, days=days)
+
+
 @router.get(
     "/alerts/summary",
     summary="月度告警汇总（MCP）",

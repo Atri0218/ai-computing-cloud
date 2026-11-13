@@ -32,4 +32,7 @@ export const agentApi = {
   rejectAction(id, actionNo) {
     return http.post(`/agent-actions/${id}/reject`, { action_no: actionNo })
   },
+  downloadActionDocument(id) {
+    return http.get(`/agent-actions/${id}/document.md`, undefined, { responseType: 'blob' })
+  },
 }

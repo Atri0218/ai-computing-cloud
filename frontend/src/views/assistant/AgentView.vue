@@ -24,6 +24,7 @@ const ACTION_LABELS = {
   alert_resolve: '关闭告警',
   capacity_request: '创建容量扩容申请单',
   reconciliation_ticket: '创建对账异常单',
+  resource_optimization: '生成绿色算力优化建议书',
   shift_handover: '创建值班交接单',
 }
 const ACTION_STATUS_LABELS = {
@@ -35,11 +36,17 @@ const ACTION_STATUS_LABELS = {
   failed: '失败',
   expired: '已过期',
 }
+const PROPOSAL_TOOL_NAMES = new Set([
+  'create_action_proposal',
+  'create_optimization_proposal',
+  'create_handover_proposal',
+])
 
 const agents = ref([])
 const selectedKey = ref('')
 const question = ref('')
 const actionLoading = ref(null)
+const actionDocumentLoading = ref(null)
 const actionResults = ref({})
 const actionRecords = ref({ items: [], total: 0, page: 1, page_size: 20 })
 const actionRecordLoading = ref(false)
@@ -57,7 +64,7 @@ const actionRecordMap = computed(() =>
 )
 const proposedActions = computed(() =>
   (result.value?.steps ?? [])
-    .filter((step) => step.tool_name === 'create_action_proposal' && step.result?.action_no)
+    .filter((step) => PROPOSAL_TOOL_NAMES.has(step.tool_name) && step.result?.action_no)
     .map((step) => resolvedAction(step.result)),
 )
 const capacityForecast = computed(() => {
@@ -109,6 +116,23 @@ async function rejectAction(action) {
   }
 }
 
+async function downloadActionDocument(action) {
+  actionDocumentLoading.value = action.id
+  try {
+    const blob = await agentApi.downloadActionDocument(action.id)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${action.action_no}.md`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  } finally {
+    actionDocumentLoading.value = null
+  }
+}
+
 function actionLabel(action) {
   return ACTION_LABELS[action?.action_type] ?? action?.action_type ?? '业务动作'
 }
@@ -125,6 +149,8 @@ function actionImpact(action) {
     alert_resolve: '仅在有真实处置依据时关闭告警，并记录验证结果。',
     capacity_request: '只创建扩容申请单，不会直接扩容资源池或上架服务器。',
     reconciliation_ticket: '只创建对账异常单，不会修改订单金额或退款结果。',
+    resource_optimization:
+      '只生成绿色算力优化建议书和待确认处置单，不会迁移任务或修改资源池。',
     shift_handover: '保存 Dify 生成的交接正文与待办，不会关闭告警或修改任务。',
   }
   return impacts[action?.action_type] ?? '将修改对应业务记录，请核对目标和参数。'
@@ -546,6 +572,19 @@ onMounted(() => {
             执行后验证：{{ action.verification.verified ? '通过' : '未通过' }}
             <pre>{{ pretty(action.verification) }}</pre>
           </div>
+          <div
+            v-if="['resource_optimization', 'shift_handover'].includes(action.action_type)"
+            class="action-card__document"
+          >
+            <el-button
+              type="success"
+              plain
+              :loading="actionDocumentLoading === action.id"
+              @click="downloadActionDocument(action)"
+            >
+              下载 Markdown 文件
+            </el-button>
+          </div>
           <div v-if="action.status === 'pending_confirmation'" class="action-card__buttons">
             <el-button
               type="primary"
@@ -567,7 +606,7 @@ onMounted(() => {
 
     <PageCard
       title="Agent 处置单台账"
-      subtitle="扩容申请、对账异常单、值班交接单以及任务/告警动作都在这里追踪"
+      subtitle="扩容申请、对账异常单、绿色优化建议书以及任务/告警动作都在这里追踪"
     >
       <template #extra>
         <el-button :loading="actionRecordLoading" @click="loadActionRecords(actionRecords.page)">
@@ -612,6 +651,20 @@ onMounted(() => {
             <el-tag :type="actionStatusType(row.status)">
               {{ ACTION_STATUS_LABELS[row.status] ?? row.status }}
             </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="文档" width="120">
+          <template #default="{ row }">
+            <el-button
+              v-if="['resource_optimization', 'shift_handover'].includes(row.action_type)"
+              link
+              type="primary"
+              :loading="actionDocumentLoading === row.id"
+              @click="downloadActionDocument(row)"
+            >
+              下载 Markdown
+            </el-button>
+            <span v-else>-</span>
           </template>
         </el-table-column>
         <el-table-column label="创建时间" min-width="170">
@@ -797,6 +850,11 @@ onMounted(() => {
   padding: 10px;
   background: var(--el-bg-color);
   border-radius: 8px;
+}
+
+.action-card__document {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .approval-detail {

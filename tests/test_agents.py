@@ -553,8 +553,11 @@ def test_three_agents_have_expected_architectures_and_business_scope() -> None:
     assert [skill.key for skill in AGENTS["operations"].skills] == [
         "capacity_action",
         "reconciliation",
-        "handover",
+        "green_optimization",
     ]
+    assert "get_energy_summary" in TOOL_ALLOWLISTS["green_optimization"]
+    assert "create_optimization_proposal" in TOOL_ALLOWLISTS["green_optimization"]
+    assert "create_action_proposal" not in TOOL_ALLOWLISTS["green_optimization"]
     assert all("create_action_proposal" in agent.tools for agent in AGENTS.values())
     assert all("search_knowledge" in agent.tools for agent in AGENTS.values())
     assert "diagnose_alert_report_demo" in AGENTS["alert"].tools
@@ -569,6 +572,8 @@ def test_action_and_mcp_routes_are_exposed() -> None:
     assert "/api/v1/agent-actions/{action_id}/reject" in paths
     assert "/api/v1/agent-actions" in paths
     assert "/api/v1/agent-tools/action-proposals" in paths
+    assert "/api/v1/agent-tools/energy/summary" in paths
+    assert "/api/v1/agent-actions/{action_id}/document.md" in paths
     assert "/api/v1/agents/{agent_key}/runs" in paths
     assert "/api/v1/agents/{agent_key}/runs/stream" in paths
 
@@ -702,7 +707,7 @@ async def test_dify_client_serializes_facts_for_start_variable() -> None:
             json={
                 "data": {
                     "status": "succeeded",
-                    "outputs": {"report": "Dify 交接报告"},
+                    "outputs": {"report": "Dify 绿色算力分析"},
                 }
             },
         )
@@ -715,11 +720,11 @@ async def test_dify_client_serializes_facts_for_start_variable() -> None:
     )
     result = await client.run_monthly_report(
         facts={"open_alerts": 3},
-        focus="值班交接",
+        focus="绿色算力优化",
     )
 
     assert captured["path"] == "/v1/workflows/run"
     inputs = captured["inputs"]
     assert isinstance(inputs["facts_json"], str)
     assert '"open_alerts": 3' in inputs["facts_json"]
-    assert result["report"] == "Dify 交接报告"
+    assert result["report"] == "Dify 绿色算力分析"

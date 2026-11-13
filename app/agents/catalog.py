@@ -54,15 +54,15 @@ AGENTS: dict[str, AgentInfo] = {
         name="智算云运营协同助手",
         architecture="router_skill",
         description=(
-            "面向运营人员，先判断是容量扩容、账单对账还是值班交接，再进入独立 Skill；"
-            "每个 Skill 使用自己的工具和知识库，创建可查询的待确认处置单。"
+            "面向运营人员，先判断是容量扩容、账单对账还是绿色算力优化，再进入独立 Skill；"
+            "每个 Skill 使用自己的工具和知识库，创建可查询、可下载的待确认处置单。"
         ),
         roles=["admin", "operator"],
         tools=sorted(
             set().union(
                 TOOL_ALLOWLISTS["capacity_action"],
                 TOOL_ALLOWLISTS["reconciliation"],
-                TOOL_ALLOWLISTS["handover"],
+                TOOL_ALLOWLISTS["green_optimization"],
             )
         ),
         sample_questions=[
@@ -75,7 +75,7 @@ AGENTS: dict[str, AgentInfo] = {
                 "如果容量充足，不要创建扩容申请。"
             ),
             "JOB20261108000001 的账单可能有问题，帮我创建对账异常单",
-            "汇总当前未闭环告警和待分诊报障，生成值班交接单",
+            "分析当前资源池利用率和最近 30 天 PUE，生成一份可下载的绿色算力优化建议书。",
         ],
         skills=[
             AgentSkillInfo(
@@ -93,11 +93,11 @@ AGENTS: dict[str, AgentInfo] = {
                 knowledge_scope="06_计费套餐与钱包结算",
             ),
             AgentSkillInfo(
-                key="handover",
-                name="值班交接 Skill",
-                description="未闭环告警、待分诊报障汇总和值班交接单",
-                tools=sorted(TOOL_ALLOWLISTS["handover"]),
-                knowledge_scope="05_任务调度、07_告警分诊、08_能效看板",
+                key="green_optimization",
+                name="绿色算力优化 Skill",
+                description="资源池利用率、PUE 与能耗分析，生成可下载的优化建议书",
+                tools=sorted(TOOL_ALLOWLISTS["green_optimization"]),
+                knowledge_scope="04_设备与资源池、05_任务调度、08_能效看板",
             ),
         ],
     ),

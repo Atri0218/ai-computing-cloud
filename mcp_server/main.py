@@ -176,6 +176,16 @@ async def forecast_capacity_demand(
 
 
 @mcp.tool()
+async def get_energy_summary(ctx: Context[Any, Any], days: int = 30) -> dict[str, Any]:
+    """查询全数据中心近期 PUE、能耗和碳排趋势；不能归因到单个资源池。"""
+    return await _backend_get(
+        ctx,
+        "/agent-tools/energy/summary",
+        params={"days": days},
+    )
+
+
+@mcp.tool()
 async def get_job_type_breakdown(month: str, ctx: Context[Any, Any]) -> dict[str, Any]:
     """查询指定 YYYY-MM 月份训练、推理、数据作业数量及占比。"""
     return await _backend_get(

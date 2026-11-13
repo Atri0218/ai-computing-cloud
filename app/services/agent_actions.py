@@ -38,6 +38,7 @@ ACTION_AGENT: dict[str, str] = {
     "alert_resolve": "alert",
     "capacity_request": "operations",
     "reconciliation_ticket": "operations",
+    "resource_optimization": "operations",
     "shift_handover": "operations",
 }
 
@@ -52,6 +53,7 @@ ACTION_SKILL: dict[str, str] = {
     "alert_resolve": "alert_closure",
     "capacity_request": "capacity_action",
     "reconciliation_ticket": "reconciliation",
+    "resource_optimization": "green_optimization",
     "shift_handover": "handover",
 }
 
@@ -66,6 +68,7 @@ ACTION_ROLES: dict[str, frozenset[str]] = {
     "alert_resolve": frozenset({"admin", "operator"}),
     "capacity_request": frozenset({"admin", "operator"}),
     "reconciliation_ticket": frozenset({"admin", "operator"}),
+    "resource_optimization": frozenset({"admin", "operator"}),
     "shift_handover": frozenset({"admin", "operator"}),
 }
 
@@ -74,6 +77,8 @@ SCOPE_ACTIONS: dict[str, frozenset[str]] = {
     "alert": frozenset({"alert_report_reject", "alert_report_triage", "alert_resolve"}),
     "capacity_action": frozenset({"capacity_request"}),
     "reconciliation": frozenset({"reconciliation_ticket"}),
+    "green_optimization": frozenset({"resource_optimization"}),
+    # 保留历史值班交接单的读取与确认兼容；新 Router 不再暴露该 Skill。
     "handover": frozenset({"shift_handover"}),
 }
 
@@ -172,7 +177,12 @@ class AgentActionService:
             action.status = (
                 "submitted"
                 if action.action_type
-                in {"capacity_request", "reconciliation_ticket", "shift_handover"}
+                in {
+                    "capacity_request",
+                    "reconciliation_ticket",
+                    "resource_optimization",
+                    "shift_handover",
+                }
                 else "succeeded"
             )
             action.result = result
@@ -197,6 +207,20 @@ class AgentActionService:
         action.status = "rejected"
         await self._uow.commit()
         return AgentActionOut.model_validate(action)
+
+    async def get_markdown_document(
+        self,
+        action_id: int,
+        *,
+        user: User,
+    ) -> tuple[str, str]:
+        action = await self._get_owned(action_id, user.id)
+        if action.action_type not in {"resource_optimization", "shift_handover"}:
+            raise NotFoundError("Markdown 文档")
+        content = action.payload.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise NotFoundError("Markdown 文档")
+        return f"{action.action_no}.md", content
 
     async def list_pending(self, *, user: User) -> list[AgentActionOut]:
         rows = await self._uow.agent_actions.list_all(
@@ -337,6 +361,12 @@ class AgentActionService:
                 raise BusinessValidationError("值班交接必须提供至少 10 个字符的 content")
             return "document", None
 
+        if action_type == "resource_optimization":
+            content = payload.payload.get("content")
+            if not isinstance(content, str) or len(content.strip()) < 10:
+                raise BusinessValidationError("资源优化建议书必须提供至少 10 个字符的 content")
+            return "document", None
+
         raise BusinessValidationError("未登记的 Agent 动作")
 
     async def _execute(
@@ -344,7 +374,10 @@ class AgentActionService:
         action: AgentAction,
         user: User,
     ) -> dict[str, Any]:
-        if action.target_id is None and action.action_type != "shift_handover":
+        if action.target_id is None and action.action_type not in {
+            "resource_optimization",
+            "shift_handover",
+        }:
             raise BusinessValidationError("处置单缺少目标业务 ID")
 
         if action.action_type == "job_cancel":
@@ -476,6 +509,16 @@ class AgentActionService:
                 "issue": action.payload.get("issue"),
                 "expected_amount": action.payload.get("expected_amount"),
                 "actual_amount": action.payload.get("actual_amount"),
+            }
+
+        if action.action_type == "resource_optimization":
+            return {
+                "document_no": action.action_no,
+                "document_type": "绿色算力优化建议书",
+                "business_status": "已生成，待执行人跟进",
+                "title": action.payload.get("title"),
+                "source": action.payload.get("source"),
+                "markdown_available": True,
             }
 
         return {

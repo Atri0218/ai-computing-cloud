@@ -98,9 +98,12 @@ class CapacityForecastArgs(AppBaseModel):
     horizon_days: int = Field(default=7, ge=1, le=30, description="未来需求预测天数")
 
 
+class EnergySummaryArgs(AppBaseModel):
+    days: int = Field(default=30, ge=7, le=90, description="能效趋势分析窗口天数")
+
+
 class DifyReportArgs(AppBaseModel):
-    facts: dict[str, object] = Field(description="已经由真实业务工具取得的月报事实")
-    focus: str = Field(default="运营概况与异常说明", max_length=200)
+    """模型无需重写事实或长提示，focus 由绿色优化 Skill 固定提供。"""
 
 
 class ListAlertReportsArgs(AppBaseModel):
@@ -150,6 +153,7 @@ class ActionProposalArgs(AppBaseModel):
         "alert_resolve",
         "capacity_request",
         "reconciliation_ticket",
+        "resource_optimization",
         "shift_handover",
     ] = Field(description="当前 Skill 允许的动作类型")
     target_ref: str = Field(
@@ -168,15 +172,14 @@ class ActionProposalArgs(AppBaseModel):
     )
 
 
-class HandoverProposalArgs(AppBaseModel):
-    shift: str = Field(min_length=2, max_length=64, description="交接班次标识")
-    summary: str = Field(min_length=2, max_length=255, description="交接单摘要")
-    reason: str = Field(min_length=2, max_length=2000, description="交接依据")
-    todos: list[str] = Field(
-        default_factory=list,
-        max_length=20,
-        description="下一班待办；内容必须来自真实告警或报障",
+class OptimizationProposalArgs(AppBaseModel):
+    title: str = Field(
+        default="绿色算力优化建议书",
+        min_length=2,
+        max_length=128,
+        description="文档标题",
     )
+    summary: str = Field(min_length=2, max_length=255, description="优化结论摘要")
 
 
 TOOL_SPECS: dict[str, ToolSpec] = {
@@ -238,6 +241,16 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         source="mcp",
         timeout_seconds=settings.agent_tool_timeout_seconds,
     ),
+    "get_energy_summary": ToolSpec(
+        name="get_energy_summary",
+        description=(
+            "查询全数据中心最近 PUE、能耗和碳排趋势。该指标没有资源池维度，"
+            "不能把某个池的利用率直接归因到该池 PUE。"
+        ),
+        args_model=EnergySummaryArgs,
+        source="mcp",
+        timeout_seconds=settings.agent_tool_timeout_seconds,
+    ),
     "get_alert_summary": ToolSpec(
         name="get_alert_summary",
         description="查询指定自然月的真实告警数量、级别分布和未闭环告警。",
@@ -247,7 +260,10 @@ TOOL_SPECS: dict[str, ToolSpec] = {
     ),
     "run_dify_report_workflow": ToolSpec(
         name="run_dify_report_workflow",
-        description="把前面取得的真实月报事实送入固定 Dify 工作流生成叙述。不得伪造输入。",
+        description=(
+            "把本次运行中前面取得的真实业务观测自动送入固定 Dify 工作流生成叙述。"
+            "模型只提供 focus，不需要重写完整 facts。"
+        ),
         args_model=DifyReportArgs,
         source="local",
         timeout_seconds=settings.dify_timeout_seconds,
@@ -301,13 +317,13 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         source="mcp",
         timeout_seconds=settings.agent_tool_timeout_seconds,
     ),
-    "create_handover_proposal": ToolSpec(
-        name="create_handover_proposal",
+    "create_optimization_proposal": ToolSpec(
+        name="create_optimization_proposal",
         description=(
-            "使用本次运行中刚刚由 Dify 返回的完整交接正文创建待确认值班交接单。"
-            "模型只生成班次、摘要、依据和待办，不需要复制长正文。"
+            "把真实资源池利用率、能效数据和本轮 Dify 叙述合成为 Markdown 优化建议书，"
+            "创建待人工确认的资源优化处置单。"
         ),
-        args_model=HandoverProposalArgs,
+        args_model=OptimizationProposalArgs,
         source="local",
         timeout_seconds=settings.agent_tool_timeout_seconds,
     ),
@@ -351,15 +367,13 @@ TOOL_ALLOWLISTS: dict[str, frozenset[str]] = {
             "create_action_proposal",
         }
     ),
-    "handover": frozenset(
+    "green_optimization": frozenset(
         {
             "search_knowledge",
-            "get_alert_summary",
-            "list_alert_reports",
-            "list_alerts",
+            "get_pool_status",
+            "get_energy_summary",
             "run_dify_report_workflow",
-            "create_action_proposal",
-            "create_handover_proposal",
+            "create_optimization_proposal",
         }
     ),
 }
@@ -377,13 +391,13 @@ KNOWLEDGE_SCOPES: dict[str, tuple[str, ...]] = {
         "绿色能效与运营看板",
     ),
     "reconciliation": ("06_", "计费套餐与钱包结算"),
-    "handover": (
-        "05_",
-        "任务调度与作业生命周期",
-        "07_",
-        "运行告警与报障分诊",
+    "green_optimization": (
+        "04_",
+        "算力设备与资源池",
         "08_",
         "绿色能效与运营看板",
+        "05_",
+        "任务调度与作业生命周期",
     ),
 }
 

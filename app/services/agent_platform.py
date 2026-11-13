@@ -64,7 +64,7 @@ FLOWS: dict[str, list[AgentFlowStep]] = {
         AgentFlowStep(
             key="router",
             label="意图路由",
-            description="模型选择容量扩容、账单对账或值班交接 Skill",
+            description="模型选择容量扩容、账单对账或绿色算力优化 Skill",
         ),
         AgentFlowStep(
             key="skill",
@@ -79,7 +79,7 @@ FLOWS: dict[str, list[AgentFlowStep]] = {
         AgentFlowStep(
             key="confirm",
             label="确认归档",
-            description="用户确认后提交扩容、对账或值班交接单",
+            description="用户确认后提交扩容、对账或资源优化建议书",
         ),
     ],
 }

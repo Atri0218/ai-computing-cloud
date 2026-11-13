@@ -103,6 +103,7 @@ AgentActionType = Literal[
     "alert_resolve",
     "capacity_request",
     "reconciliation_ticket",
+    "resource_optimization",
     "shift_handover",
 ]
 
