@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        run: uv sync --group dev
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Test
+        run: uv run pytest -q
+        env:
+          APP_ENV: test
+          DB_HOST: 127.0.0.1
+          DB_PORT: "3306"
+          DB_USER: ci
+          DB_PASSWORD: ci
+          DB_NAME: ai_cloud_test
+          JWT_SECRET_KEY: ci-only-not-a-real-secret-0123456789abcdef
