@@ -25,6 +25,7 @@ from app.models.kb_eval_run import KbEvalRun
 from app.models.kb_eval_run_item import KbEvalRunItem
 from app.models.model_service import ModelService
 from app.models.org import Org
+from app.models.pool_quota import PoolQuota
 from app.models.resource_pool import ResourcePool
 from app.models.role_permission import RolePermission
 from app.models.service_plan import ServicePlan
@@ -54,6 +55,7 @@ __all__ = [
     "KbEvalRunItem",
     "ModelService",
     "Org",
+    "PoolQuota",
     "ResourcePool",
     "RolePermission",
     "ServicePlan",

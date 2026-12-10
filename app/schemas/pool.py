@@ -91,21 +91,68 @@ class ResourcePoolOut(ORMModel):
 
 
 class QuotaAllocateIn(AppBaseModel):
-    """配额分配入参：给某客户在某池中预留算力。"""
+    """配额分配入参：给某客户在某池里设一条算力上限。
+
+    注意这里给的是**上限**（limit），不是"从池子里扣走多少"：
+    池的 used_gpu/used_cpu 只由任务驱动，分配动作本身不再改池子余量。
+    """
 
     pool_id: int
     customer_id: int
-    gpu_num: int = Field(default=0, ge=0, le=10_000)
-    cpu_num: int = Field(default=0, ge=0, le=100_000)
+    gpu_limit: int = Field(default=0, ge=0, le=10_000, description="GPU 上限（卡）")
+    cpu_limit: int = Field(default=0, ge=0, le=100_000, description="CPU 上限（核）")
+    note: str | None = Field(default=None, max_length=255, description="备注")
 
     @model_validator(mode="after")
     def _check_resource(self) -> QuotaAllocateIn:
-        """0/0 分配必须拦下：它会一路走到 commit 并返回 200，前端弹"分配成功"，
-        而池的 used_gpu/used_cpu 一个都没动。口径与 ComputeJobBase 的同名规则一致。
+        """0/0 必须拦下：一条什么都不允许的配额不是"分配"，只会让人误以为配好了。
+        真要停掉某客户的额度，应该用调整接口显式设 0 并留备注。
+        口径与 ComputeJobBase 的同名规则一致。
         """
-        if self.gpu_num == 0 and self.cpu_num == 0:
-            raise ValueError("GPU 与 CPU 分配量不能同时为 0（至少分配一项）")
+        if self.gpu_limit == 0 and self.cpu_limit == 0:
+            raise ValueError("GPU 与 CPU 上限不能同时为 0（至少分配一项）")
         return self
+
+
+class QuotaUpdateIn(AppBaseModel):
+    """配额调整入参：PATCH 语义，只改传上来的字段。
+
+    下限不在这里拦（schema 判不出"当前已用多少"），
+    由 Service 叠加当前占用后再校验，见 ResourcePoolService.update_quota。
+    """
+
+    gpu_limit: int | None = Field(default=None, ge=0, le=10_000)
+    cpu_limit: int | None = Field(default=None, ge=0, le=100_000)
+    note: str | None = Field(default=None, max_length=255)
+
+    @model_validator(mode="after")
+    def _check_not_empty(self) -> QuotaUpdateIn:
+        """一个字段都没传的 PATCH 要拒绝：否则返回 200，页面刷新后什么都没变。"""
+        if not self.model_fields_set:
+            raise ValueError("至少提供一个要修改的字段")
+        return self
+
+
+class QuotaOut(ORMModel):
+    """配额出参：上限、已用、剩余三件套一起给，页面不用自己算。
+
+    已用量与剩余量是 Service 用任务表实时聚合出来的计算字段，不是数据库列。
+    """
+
+    id: int
+    pool_id: int
+    pool_name: str
+    customer_id: int
+    customer_name: str
+    gpu_limit: int
+    cpu_limit: int
+    gpu_used: int
+    cpu_used: int
+    gpu_available: int
+    cpu_available: int
+    note: str | None = None
+    created_at: datetime
+    updated_at: datetime
 
 
 class UtilizationPoint(ORMModel):

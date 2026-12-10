@@ -35,8 +35,11 @@ const appStore = useAppStore()
   pointer-events: none;
 }
 
-/* 让遮罩本身可交互（加载中禁止点击），但不影响布局 */
+/* 遮罩只当指示灯：绝不接管点击。
+   这块宿主铺的是整个视口（含左侧菜单），一旦让遮罩 pointer-events:auto，
+   任何一条没正常收尾的请求都会把侧边栏一起盖住，用户看到的就是"点哪都不跳转"。
+   需要防重复提交的按钮各自有 :loading，不靠这层全屏遮罩。 */
 .app__loading :deep(.el-loading-mask) {
-  pointer-events: auto;
+  pointer-events: none;
 }
 </style>

@@ -1,6 +1,7 @@
 import { ElMessage } from 'element-plus'
 import { createRouter, createWebHistory } from 'vue-router'
 
+import { useAppStore } from '@/stores/app'
 import { useUserStore } from '@/stores/user'
 
 /**
@@ -376,6 +377,15 @@ router.beforeEach(async (to) => {
     document.title = `${to.meta.title} · ${import.meta.env.VITE_APP_TITLE}`
   }
   return true
+})
+
+/**
+ * 换页即清一次全局 loading 记账：
+ * 上一页没走完的请求（被路由打断、组件卸载）不该继续把新页面压在遮罩下面。
+ * 清的是记账，不是请求本身——请求回来时 endRequest 只会删一个不存在的 id，无副作用。
+ */
+router.afterEach(() => {
+  useAppStore().resetRequests()
 })
 
 export default router

@@ -29,10 +29,25 @@ function dropSessionAndRedirect() {
   redirectToLogin()
 }
 
+let reqSeq = 0
+
+/**
+ * 给每条请求分配一个稳定 id（401 续期重放会复用同一个 config，所以 id 也复用）。
+ * 全局 loading 用 id 记账而不是计数器：重复收尾不会误扣别人的请求，
+ * 也不会因为漏扣一次就把整个界面永久锁在遮罩下面。
+ */
+function reqIdOf(config) {
+  if (!config.__reqId) {
+    reqSeq += 1
+    config.__reqId = reqSeq
+  }
+  return config.__reqId
+}
+
 service.interceptors.request.use(
   (config) => {
-    // 全局 loading：用计数器而非布尔，避免并发请求互相覆盖导致 loading 提前消失
-    useAppStore().startRequest()
+    // 全局 loading：按请求 id 记账，避免并发请求互相覆盖导致 loading 提前消失
+    useAppStore().startRequest(reqIdOf(config))
     const token = getToken()
     if (token) {
       config.headers.Authorization = `Bearer ${token}`
@@ -40,7 +55,7 @@ service.interceptors.request.use(
     return config
   },
   (error) => {
-    useAppStore().endRequest()
+    useAppStore().endRequest(error?.config?.__reqId)
     return Promise.reject(error)
   },
 )
@@ -98,9 +113,9 @@ function isAuthEndpoint(url) {
 
 service.interceptors.response.use(
   (response) => {
-    // 无论成功失败都要收尾，保证 loading 计数配对
+    // 无论成功失败都要收尾，保证 loading 记账配对
     const finish = () => {
-      useAppStore().endRequest()
+      useAppStore().endRequest(response.config?.__reqId)
       return response
     }
 
@@ -122,7 +137,7 @@ service.interceptors.response.use(
     return Promise.reject(new Error(body.message || '请求失败'))
   },
   async (error) => {
-    useAppStore().endRequest()
+    useAppStore().endRequest(error.config?.__reqId)
     const status = error.response?.status
     const config = error.config
 

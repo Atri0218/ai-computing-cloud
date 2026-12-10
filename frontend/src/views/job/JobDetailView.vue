@@ -18,7 +18,7 @@ import {
   labelOf,
 } from '@/api'
 import PageCard from '@/components/PageCard.vue'
-import { formatDateTime } from '@/utils/format'
+import { formatDateTime, formatDuration } from '@/utils/format'
 
 const route = useRoute()
 /**
@@ -47,9 +47,14 @@ const reporting = ref(false)
 const hasPendingReport = computed(() => reports.value.some((item) => item.status === 'pending'))
 
 async function loadOptions() {
-  const result = await jobApi.list({ page: 1, page_size: 200 })
-  jobs.value = result.items
-  if (jobId.value === null && result.items.length) jobId.value = result.items[0].id
+  // 下拉列表拉不到不该拖累下面的详情：失败时留一个空下拉，详情仍按 route.query.id 加载
+  try {
+    const result = await jobApi.list({ page: 1, page_size: 200 })
+    jobs.value = result.items
+    if (jobId.value === null && result.items.length) jobId.value = result.items[0].id
+  } catch (error) {
+    console.warn('[调度详情] 任务下拉列表加载失败', error)
+  }
 }
 
 async function load() {
@@ -58,9 +63,12 @@ async function load() {
   try {
     job.value = await jobApi.detail(jobId.value)
     await loadReports()
-  } catch {
+  } catch (error) {
     // ID 不存在是用户手输/深链过期时的正常情况：退回空状态即可，
-    // 让它从 onMounted 里冒出去只会得到一条未捕获异常告警
+    // 让它从 onMounted 里冒出去只会得到一条未捕获异常告警。
+    // 其余原因（403/500/超时）在拦截器已经弹过提示，这里至少留一条控制台线索，
+    // 否则表现永远是"下拉有值、主体空白"，从界面上完全看不出哪里坏了。
+    console.warn('[调度详情] 任务详情加载失败', jobId.value, error)
     job.value = null
   } finally {
     loading.value = false

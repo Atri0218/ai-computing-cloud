@@ -85,6 +85,28 @@ class ComputeJobService:
         if pool.total_cpu - pool.used_cpu < payload.cpu_num:
             raise ConflictError("CPU 余量不足")
 
+        # 客户配额：池有余量不代表这个客户还有额度。没有配额记录 = 不限制
+        # （老客户与演示数据不必先逐个配一遍），一旦配了就必须守住上限。
+        # 已用量含 queued：排队任务在 submit 时已经预占了池余量，
+        # 只算 running 的话，客户可以堆一批排队任务绕过上限。
+        # 这条读与上面的 lock_for_update 在同一事务里；分配/调整配额也锁同一个池行，
+        # 所以"读已用 + 判上限"不会被并发分配撕开。
+        quota = await self._uow.pool_quotas.get_by_pair(pool_id, payload.customer_id)
+        if quota is not None:
+            used_gpu, used_cpu = await self._uow.pool_quotas.used_by_customer(
+                pool_id, payload.customer_id
+            )
+            if used_gpu + payload.gpu_num > quota.gpu_limit:
+                raise ConflictError(
+                    f"超出该客户在本池的 GPU 配额（已用 {used_gpu} / 上限 {quota.gpu_limit} 卡），"
+                    "请调整配额或等待任务结单"
+                )
+            if used_cpu + payload.cpu_num > quota.cpu_limit:
+                raise ConflictError(
+                    f"超出该客户在本池的 CPU 配额（已用 {used_cpu} / 上限 {quota.cpu_limit} 核），"
+                    "请调整配额或等待任务结单"
+                )
+
         running = await self._uow.jobs.count_running_by_customer(payload.customer_id)
         if running >= settings.max_running_jobs_per_customer:
             raise BusinessValidationError(
@@ -251,8 +273,9 @@ class ComputeJobService:
         """起调排队中的任务：置 running 并写 start_time。
 
         这里刻意不再扣资源池占用——``submit`` 已经把这份算力预占了
-        （``used_gpu/used_cpu`` 同时计排队与运行中的任务，也计客户配额预留，
-        系统没有单独的配额表）。再扣一次会让池显示得比实际更满，新任务只能排队。
+        （``used_gpu/used_cpu`` 同时计排队与运行中的任务）。再扣一次会让池显示得
+        比实际更满，新任务只能排队。客户配额是"上限"而不是预占，不参与这里的加减，
+        已用量由 ``t_compute_job`` 实时聚合（见 PoolQuotaRepository）。
         """
         try:
             job = await self._uow.jobs.lock_for_update(job_id)
@@ -409,9 +432,12 @@ class ComputeJobService:
     def _apply_release(pool: ResourcePool, gpu_num: int, cpu_num: int) -> None:
         """占用回退，clamp 到 0。
 
-        钳制而不是断言非负：``used_*`` 是多个来源叠加的计数（任务预占 + 客户配额
-        预留），历史脏数据或人工改库都可能让某次归还超过它自己扣过的量。停在 0
-        只是少算，写成负数会把池余量算成大于总量的假数，选池与扩容判断都会跟着错。
+        钳制而不是断言非负：``used_*`` 是任务预占的叠加计数，历史脏数据或人工改库
+        都可能让某次归还超过它自己扣过的量。停在 0 只是少算，写成负数会把池余量
+        算成大于总量的假数，选池与扩容判断都会跟着错。
+
+        客户配额不在这里加减：配额是上限，已用量从任务表聚合，
+        任务一进终态 SUM 自然下降，不需要第二份计数器。
         """
         pool.used_gpu = max(0, pool.used_gpu - gpu_num)
         pool.used_cpu = max(0, pool.used_cpu - cpu_num)

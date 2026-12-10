@@ -30,6 +30,7 @@ from app.repositories.kb_eval_run import KbEvalRunRepository
 from app.repositories.kb_eval_run_item import KbEvalRunItemRepository
 from app.repositories.model_service import ModelServiceRepository
 from app.repositories.org import OrgRepository
+from app.repositories.pool_quota import PoolQuotaRepository
 from app.repositories.resource_pool import ResourcePoolRepository
 from app.repositories.role_permission import RolePermissionRepository
 from app.repositories.service_plan import ServicePlanRepository
@@ -51,6 +52,7 @@ class UnitOfWork:
         self.role_permissions = RolePermissionRepository(session)
         self.devices = DeviceRepository(session)
         self.pools = ResourcePoolRepository(session)
+        self.pool_quotas = PoolQuotaRepository(session)
         self.jobs = ComputeJobRepository(session)
         self.energy_metrics = EnergyMetricRepository(session)
         self.billing_orders = BillingOrderRepository(session)
