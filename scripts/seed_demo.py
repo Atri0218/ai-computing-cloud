@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import secrets
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
@@ -66,7 +68,8 @@ DEMO_ORG_OF = {
     "adlab_vla": "ORG-VLA",
     "bio_docking": "ORG-BIO",
 }
-DEMO_PASSWORD = "Demo@1234"
+# 公开仓库不再写死口令：留空时随机生成，运行结束只打印一次。
+DEMO_PASSWORD = os.getenv("SEED_DEMO_PASSWORD") or secrets.token_urlsafe(16)
 # 演示余额：够把 8 个任务全部预付掉还有富余，让客户中心一眼就有"能充值、能扣款"的样子
 DEMO_CREDIT = Decimal("20000")
 
@@ -81,9 +84,11 @@ POOLS = [
     ("POOL-FORECAST-EXPAND", "容量预测演示池 A（预计扩容）", "hybrid", 32, 512),
     ("POOL-FORECAST-SUFFICIENT", "容量预测演示池 B（容量充足）", "hybrid", 128, 2048),
 ]
-# 池下标 / 客户下标 / GPU / CPU。allocate_quota 占住的余量不会自动释放，
-# 所以只占小头，给后面的任务留出可提交的空间。
-QUOTAS = [(0, 0, 8, 64), (1, 1, 4, 32), (2, 2, 0, 128)]
+# 池下标 / 客户下标 / GPU 上限 / CPU 上限。
+# 配额是"上限"不是"预留"，不吃池子余量；但任务提交要受它约束，
+# 所以额度必须盖得住下面 JOBS 里同客户同池的并发峰值：
+# 客户 0 在池 A 峰值 12 卡 / 96 核，客户 1 在池 B 峰值 17 卡 / 136 核。
+QUOTAS = [(0, 0, 16, 128), (1, 1, 20, 160), (2, 2, 0, 128)]
 
 # 设备编码 / 类型 / 机柜 / 状态 / 核数 / 内存 / GPU 型号；状态覆盖四种取值
 DEVICES = [
@@ -212,18 +217,24 @@ async def main() -> None:
                 )
                 pool_ids.append(created.id)
 
-            # 配额只在池还没被占过时补一次：重复分配会把余量吃光，导致后面的任务全被拒
-            for pool_index, customer_index, gpu_num, cpu_num in QUOTAS:
-                pool = await uow.pools.get(pool_ids[pool_index])
-                if pool is not None and pool.used_gpu == 0 and pool.used_cpu == 0:
-                    await pools.allocate_quota(
-                        QuotaAllocateIn(
-                            pool_id=pool_ids[pool_index],
-                            customer_id=customer_ids[customer_index],
-                            gpu_num=gpu_num,
-                            cpu_num=cpu_num,
-                        )
+            # 配额是"上限"，不再吃池子余量，所以这里可以放心多配几条。
+            # 幂等靠 (池, 客户) 这条业务键：已存在就跳过——allocate_quota 对重复分配是 409，
+            # 不先查一遍会让第二次执行直接中断。
+            existing = await uow.pool_quotas.list_all(limit=500)
+            existing_pairs = {(item.pool_id, item.customer_id) for item in existing}
+            for pool_index, customer_index, gpu_limit, cpu_limit in QUOTAS:
+                pair = (pool_ids[pool_index], customer_ids[customer_index])
+                if pair in existing_pairs:
+                    continue
+                await pools.allocate_quota(
+                    QuotaAllocateIn(
+                        pool_id=pair[0],
+                        customer_id=pair[1],
+                        gpu_limit=gpu_limit,
+                        cpu_limit=cpu_limit,
+                        note="演示数据初始化",
                     )
+                )
 
             # ---------------- 设备 ----------------
             device_ids: list[int] = []
@@ -429,7 +440,7 @@ async def main() -> None:
                 print(f"{name}: {await repo.count()}")
             customer_names = " / ".join(username for username, _, _ in CUSTOMERS)
             staff_names = " / ".join(username for username, _, _ in STAFF)
-            print("演示账号：admin / Admin@123（管理员）")
+            print("演示账号：admin（管理员，口令见 seed_user.py 的输出或 SEED_ADMIN_PASSWORD）")
             print(f"          {staff_names} / {DEMO_PASSWORD}（运维、调度）")
             print(f"          {customer_names} / {DEMO_PASSWORD}（客户）")
     finally:
