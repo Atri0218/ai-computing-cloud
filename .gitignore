@@ -33,9 +33,11 @@ dist/
 .vite/
 
 # IDE
-.idea/*
-!.idea/runConfigurations
+.idea/
 .DS_Store
+
+# 本地归档/备份
+_archive/
 
 # 本地工作记忆（不属于交付物）
 .workbuddy/
